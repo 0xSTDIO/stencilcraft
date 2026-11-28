@@ -125,8 +125,8 @@ pub struct RailOutput<T> {
 }
 
 /// Draws the rail as a side panel at the left edge, in `columns` (1 or 2) columns, with the column toggle named
-/// `toggle_label` at the top. A click on a slot selects its shown tool; a right click on a slot with several tools
-/// opens its flyout, whose rows select that tool. `last_used` is updated with `current`.
+/// `toggle_label` at the top. A click selects a single tool, or opens the group flyout. Right-click
+/// and press-and-hold also open a group. `last_used` is updated with `current`.
 pub fn show<T: Clone + PartialEq>(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -208,13 +208,36 @@ fn slot_button<T: Clone + PartialEq>(
     }
     if several {
         button = button
+            .tooltip(format!("{} — click for more tools", shown.tooltip()))
             .popup(PopupKind::Menu)
             .popup_mark(PopupMark::ToolGroup);
     }
     let output = button.show(ui);
-    let mut select = output.clicked().then(|| shown.id.clone());
-    if several {
-        let _ = output.response.context_menu(|ui| {
+    if !several {
+        return output.clicked().then(|| shown.id.clone());
+    }
+    let response = &output.response;
+    // The framework button's activation and egui's context-menu event are different paths.
+    // A normal click must also reveal the choices, and a held mouse press is not a touch long-press.
+    let held = response.is_pointer_button_down_on()
+        && ui.input(|i| {
+            i.pointer.primary_down()
+                && i.pointer
+                    .press_start_time()
+                    .is_some_and(|start| i.time - start >= 0.45)
+        });
+    if response.is_pointer_button_down_on() && !held {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(450));
+    }
+    let open = output.clicked()
+        || response.secondary_clicked()
+        || response.container_secondary_clicked()
+        || held;
+    let mut select = None;
+    let _ = egui::Popup::menu(response)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .show(|ui| {
             for tool in &slot.tools {
                 let text = match &tool.shortcut {
                     Some(key) => format!("{}\t{key}", tool.label),
@@ -226,7 +249,6 @@ fn slot_button<T: Clone + PartialEq>(
                 }
             }
         });
-    }
     select
 }
 

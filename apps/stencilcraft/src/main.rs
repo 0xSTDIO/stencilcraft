@@ -11279,6 +11279,74 @@ mod tests {
     }
 
     #[test]
+    fn shape_tool_group_can_open_by_click_right_click_or_hold() {
+        for (button, hold) in [
+            (egui::PointerButton::Primary, false),
+            (egui::PointerButton::Secondary, false),
+            (egui::PointerButton::Primary, true),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::framework::install_headless(&ctx).unwrap();
+            let mut app = StencilApp::new(None);
+            let rail: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| {
+                let out = tool_rail::show(
+                    ui,
+                    "test-rail",
+                    1,
+                    "Columns",
+                    &build_tool_slots(),
+                    &app.active_tool,
+                    &mut app.rail_last_used,
+                );
+                if let Some(tool) = out.select {
+                    app.active_tool = tool;
+                }
+            };
+            frame(&ctx, &mut app, vec![], rail);
+            let out = frame(&ctx, &mut app, vec![], rail);
+            let at = node_center(&out, "Rectangle");
+            let press = |pos, pressed, button| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_after(
+                &ctx,
+                &mut app,
+                vec![egui::Event::PointerMoved(at), press(at, true, button)],
+                rail,
+                0.05,
+            );
+            if hold {
+                frame_after(&ctx, &mut app, vec![], rail, 0.5);
+            }
+            frame_after(&ctx, &mut app, vec![press(at, false, button)], rail, 0.05);
+            let out = frame(&ctx, &mut app, vec![], rail);
+            let star = node_center(&out, "Star\tS");
+            frame_after(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(star),
+                    press(star, true, egui::PointerButton::Primary),
+                ],
+                rail,
+                0.05,
+            );
+            frame_after(
+                &ctx,
+                &mut app,
+                vec![press(star, false, egui::PointerButton::Primary)],
+                rail,
+                0.05,
+            );
+            assert_eq!(app.active_tool, ActiveTool::Star);
+        }
+    }
+
+    #[test]
     fn tool_rail_switches_active_tools_and_shortcuts() {
         let mut app = StencilApp::new(None);
         assert_eq!(app.active_tool, ActiveTool::Select);
