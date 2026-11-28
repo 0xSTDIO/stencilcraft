@@ -21,7 +21,7 @@
   <img alt="MCP server for agents" src="https://img.shields.io/badge/agents-MCP%20server-555555?style=flat-square">
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square">
   <br>
-  <a href="https://github.com/dylanmtaylor/stencilcraft/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/dylanmtaylor/stencilcraft/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <a href="https://github.com/storytold/stencilcraft/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/storytold/stencilcraft/ci.yml?branch=main&style=flat-square&label=CI"></a>
   <a href="https://sonarcloud.io/project/overview?id=storytold_stencilcraft"><img alt="Scanned by SonarCloud" src="https://img.shields.io/badge/Scanned_by-SonarCloud-4b9fd5?style=flat-square&logo=sonarqubecloud&logoColor=white"></a>
 </p>
 
@@ -109,7 +109,7 @@ Every image below is rendered by StencilCraft's own SVG exporter (`stencilcraft-
 ## Quick start
 
 ```sh
-git clone https://github.com/dylanmtaylor/stencilcraft
+git clone https://github.com/storytold/stencilcraft
 cd stencilcraft
 cargo run --release -p stencilcraft                      # desktop app (Design → Make)
 cargo run --release -p stencilcraft-cli -- import-svg --in artwork.svg --out artwork.stencilcraft # SVGZ also accepted
@@ -223,12 +223,12 @@ The release pipeline is in place: a push to the `release` branch builds signed i
 for Windows (x64, arm64, x86 `.msi` and portable `.zip`), macOS (universal `.dmg`, signed
 and notarized), Linux (AppImage, Flatpak, `.deb`, `.rpm`, Arch package and tarball for
 x86_64, aarch64 and riscv64) and FreeBSD, and drafts the GitHub Release. Once one is
-published, the [latest release](https://github.com/dylanmtaylor/stencilcraft/releases/latest)
+published, the [latest release](https://github.com/storytold/stencilcraft/releases/latest)
 will list every file with a `SHA256SUMS.txt`. The web build follows (M5).
 
 ## Star history
 
-[![Star History Chart](https://api.star-history.com/svg?repos=dylanmtaylor/stencilcraft&type=Date&legend=top-left)](https://www.star-history.com/?repos=dylanmtaylor%2Fstencilcraft&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/svg?repos=storytold/stencilcraft&type=Date&legend=top-left)](https://www.star-history.com/?repos=storytold%2Fstencilcraft&type=date&legend=top-left)
 
 ## License and credits
 

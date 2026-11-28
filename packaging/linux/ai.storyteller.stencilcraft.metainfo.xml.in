@@ -18,9 +18,9 @@
   </description>
   <launchable type="desktop-id">ai.storyteller.stencilcraft.desktop</launchable>
   <icon type="stock">ai.storyteller.stencilcraft</icon>
-  <url type="homepage">https://github.com/dylanmtaylor/stencilcraft</url>
-  <url type="bugtracker">https://github.com/dylanmtaylor/stencilcraft/issues</url>
-  <url type="help">https://github.com/dylanmtaylor/stencilcraft</url>
+  <url type="homepage">https://github.com/storytold/stencilcraft</url>
+  <url type="bugtracker">https://github.com/storytold/stencilcraft/issues</url>
+  <url type="help">https://github.com/storytold/stencilcraft</url>
   <categories>
     <category>Graphics</category>
     <category>2DGraphics</category>

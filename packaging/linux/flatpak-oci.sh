@@ -40,7 +40,7 @@ echo "==> Building Flatpak OCI layout for $BASENAME"
 
 [ -d "$OUT_OCI" ] || { echo "error: $OUT_OCI layout not generated" >&2; exit 1; }
 
-REGISTRY="${REGISTRY:-ghcr.io/${GITHUB_REPOSITORY:-dylanmtaylor/stencilcraft}}"
+REGISTRY="${REGISTRY:-ghcr.io/${GITHUB_REPOSITORY:-storytold/stencilcraft}}"
 TAG="${TAG:-$VERSION-$ARCH}"
 
 echo "==> OCI layout ready at $OUT_OCI (Target: $REGISTRY:$TAG)"
