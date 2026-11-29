@@ -18,8 +18,9 @@
   pwsh packaging/windows/sign.ps1 dist/stencilcraft.exe dist/Vectorcraft.msi
 #>
 param(
-  [Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)]
-  [string[]] $Files
+  [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+  [string[]] $Files,
+  [switch] $CheckBuildEnvironment
 )
 $ErrorActionPreference = 'Stop'
 
@@ -44,9 +45,18 @@ function Invoke-SignTool([string[]] $Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "signtool $($Arguments[0]) failed with exit code $LASTEXITCODE" }
 }
 
+$azureVars = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE'
+if ($CheckBuildEnvironment) {
+  if ($Files) { throw '-CheckBuildEnvironment is separate from signing' }
+  $names = @('WINDOWS_CERTIFICATE', 'WINDOWS_CERTIFICATE_PASSWORD') + $azureVars
+  if ($names | Where-Object { [Environment]::GetEnvironmentVariable($_) }) {
+    throw 'Compilation must not receive signing credentials; use a separate trusted signing step'
+  }
+  return
+}
+if (-not $Files) { throw 'At least one file is required for signing' }
 $Files = $Files | ForEach-Object { (Resolve-Path $_).Path }
 $haveCert = [bool]$env:WINDOWS_CERTIFICATE
-$azureVars = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE'
 $haveAzure = -not ($azureVars | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
 
 if (-not $haveCert -and -not $haveAzure) {
