@@ -36,7 +36,8 @@ impl StencilApp {
             name: name.to_string(),
             line_color: shape.production.line_color.clone(),
             fill_color: shape.production.fill_color.clone(),
-            engrave: shape.style == CutStyle::Engrave,
+            engrave: stencilcraft_engine::document::style_of_shape(&self.engine.doc, id)
+                == CutStyle::Engrave,
         })
     }
 
@@ -207,7 +208,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection([ids[0]]);
         app.set_selection_colour(
             crate::colour_panels::ColourTarget::Fill,
@@ -221,7 +222,10 @@ mod tests {
         app.apply_style(vec![ids[1]], &style);
         let shape = app.engine.doc.get_shape(ids[1]).expect("shape");
         assert_eq!(shape.production.fill_color.as_deref(), Some("#00ff00"));
-        assert_eq!(shape.style, CutStyle::Engrave);
+        assert_eq!(
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, ids[1]),
+            CutStyle::Engrave
+        );
         // Match Style: the third takes the first's style.
         app.set_selection([ids[0], ids[2]]);
         app.match_style();

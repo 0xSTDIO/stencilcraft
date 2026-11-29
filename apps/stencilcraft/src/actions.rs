@@ -173,7 +173,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection([ids[0]]);
         app.start_recording();
         // Offset the selection, then perforate the offset.

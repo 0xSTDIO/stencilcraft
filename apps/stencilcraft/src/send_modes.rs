@@ -84,7 +84,12 @@ pub fn rows_for(
         if !layer.visible {
             continue;
         }
-        for shape in layer.shapes.iter().filter(|s| !s.hidden) {
+        for shape in layer
+            .members
+            .iter()
+            .filter_map(|id| doc.get_shape(*id))
+            .filter(|s| !s.hidden)
+        {
             let (key, label) = group_of(mode, index, doc, shape);
             if let Some(row) = rows.iter_mut().find(|r| r.key == key) {
                 row.shapes += 1;
@@ -119,10 +124,15 @@ pub fn row_document(doc: &Document, mode: SendMode, key: &str) -> Document {
     let mut out = doc.clone();
     let source = doc.clone();
     for (index, layer) in out.layers.iter_mut().enumerate() {
-        layer
-            .shapes
-            .retain(|shape| group_of(mode, index, &source, shape).0 == key);
+        layer.members.retain(|id| {
+            source
+                .get_shape(*id)
+                .is_some_and(|shape| group_of(mode, index, &source, shape).0 == key)
+        });
     }
+    let layers = &out.layers;
+    out.shapes
+        .retain(|shape| layers.iter().any(|layer| layer.members.contains(&shape.id)));
     out
 }
 
@@ -513,7 +523,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection([ids[0]]);
         app.set_selection_colour(
             crate::colour_panels::ColourTarget::Line,

@@ -127,13 +127,13 @@ impl StencilApp {
             .doc
             .layers
             .iter()
-            .position(|l| l.name == TEMPLATE_LAYER && l.template)
+            .position(|l| l.name == TEMPLATE_LAYER)
         {
             return Some(i);
         }
         self.run_command(Command::LayerAdd {
             name: TEMPLATE_LAYER.to_string(),
-            kind: CutStyle::Cut,
+            operation: Some(stencilcraft_doc::OperationKind::Guide),
         });
         let index = self
             .engine
@@ -231,9 +231,14 @@ mod tests {
             .collect();
         assert_eq!(layers.len(), 1, "one Templates layer");
         let layer = layers[0];
-        assert!(layer.template, "a guide layer");
-        assert_eq!(layer.shapes.len(), 2);
-        let b = layer.shapes[0].path.bounding_box();
+        assert_eq!(layer.members.len(), 2);
+        let b = app
+            .engine
+            .doc
+            .get_shape(layer.members[0])
+            .unwrap()
+            .path
+            .bounding_box();
         assert!((b.width() - 8.5 * IN).abs() < 1e-6 && (b.height() - 3.5 * IN).abs() < 1e-6);
         let board = &app.engine.doc.board;
         assert!(

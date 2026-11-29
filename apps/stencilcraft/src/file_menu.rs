@@ -90,10 +90,10 @@ impl StencilApp {
             return None;
         }
         let mut doc = self.engine.doc.clone();
+        doc.shapes
+            .retain(|shape| self.selected_shapes.contains(&shape.id));
         for layer in &mut doc.layers {
-            layer
-                .shapes
-                .retain(|shape| self.selected_shapes.contains(&shape.id));
+            layer.members.retain(|id| self.selected_shapes.contains(id));
         }
         doc.images.clear();
         Some(doc)
@@ -147,13 +147,7 @@ mod tests {
                 .starts_with(b"%PDF")
         );
         assert!(app.selection_document().is_none());
-        let first = app
-            .engine
-            .doc
-            .shapes()
-            .map(|(_, s)| s.id)
-            .next()
-            .expect("shape");
+        let first = app.engine.doc.shapes().map(|s| s.id).next().expect("shape");
         app.set_selection([first]);
         let doc = app.selection_document().expect("selection");
         assert_eq!(doc.shapes().count(), 1);

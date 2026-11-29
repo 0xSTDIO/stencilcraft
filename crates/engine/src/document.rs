@@ -17,7 +17,8 @@ use stencilcraft_doc::templates::{
     ProjectTemplate, TemplateInfo, TemplateParams, list_templates, new_from_template,
 };
 use stencilcraft_doc::{
-    CutStyle, Group, GroupChild, Guide, GuideAxis, Orientation, Page, PagePreset, PageSetup,
+    CutStyle, Document, Group, GroupChild, Guide, GuideAxis, Operation, OperationKind,
+    OperationSettings, Orientation, Page, PagePreset, PageSetup,
 };
 
 use super::{
@@ -33,6 +34,8 @@ const PAGE_GAP_MM: f64 = 10.0;
 const MAX_DISTANCE_MM: f64 = 1_000_000.0;
 /// Most shapes the clipboard holds.
 const MAX_CLIPBOARD_SHAPES: usize = 10_000;
+/// Longest operation name accepted by `operation.rename`, characters.
+const MAX_OPERATION_NAME_CHARS: usize = 120;
 /// Thumbnail budget for `document.update-thumbnail`, bytes.
 const THUMBNAIL_BYTES: usize = 64 * 1024;
 
@@ -81,18 +84,89 @@ pub enum DocumentCommand {
     /// Make a layer a template (guide) layer: shown, never exported or cut.
     #[serde(rename = "layer.set-template")]
     LayerSetTemplate { index: usize, template: bool },
+    /// Add shapes to a layer's membership: additive and idempotent, never touches
+    /// `Document.shapes` and never removes a shape from another layer.
+    #[serde(rename = "layer.add-members")]
+    LayerAddMembers { layer: usize, ids: Vec<u64> },
+    /// Remove memberships from a layer; a no-op for shapes that are not members.
+    #[serde(rename = "layer.remove-members")]
+    LayerRemoveMembers { layer: usize, ids: Vec<u64> },
+    /// Set or clear (`null`) a layer's operation.
+    /// Deprecated alias over `Document::operations` (kept for the UI this wave).
+    #[serde(rename = "layer.set-operation")]
+    LayerSetOperation {
+        index: usize,
+        #[serde(default)]
+        operation: Option<OperationKind>,
+    },
     /// Set or clear (`null`) a layer's material colour, `#rrggbb`.
     #[serde(rename = "layer.set-color")]
     LayerSetColor { index: usize, color: Option<String> },
-    /// Color Sync: every coloured, non-template layer within `tolerance` (RGB distance,
-    /// 0-442) of an earlier one takes its colour. With `merge`, layers that then share
-    /// colour and operation are merged into the first.
+    /// Color Sync: every coloured, non-guide operation within `tolerance` (RGB distance,
+    /// 0-442) of an earlier one takes its colour. With `merge`, operations that then
+    /// share the same colour and kind are merged into the first.
+    /// Deprecated alias over `Document::operations` (kept for the UI this wave).
     #[serde(rename = "layer.color-sync")]
     LayerColorSync {
         tolerance: f64,
         #[serde(default)]
         merge: bool,
     },
+    /// Create a production operation (a pass). Undoable.
+    #[serde(rename = "operation.create")]
+    OperationCreate {
+        name: String,
+        kind: OperationKind,
+        #[serde(default)]
+        settings: OperationSettings,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default)]
+        members: Vec<u64>,
+    },
+    /// Add shapes to an operation's membership: additive and idempotent (N:M).
+    #[serde(rename = "operation.add-members")]
+    OperationAddMembers { id: u64, ids: Vec<u64> },
+    /// Remove memberships from an operation; a no-op for shapes that are not members.
+    #[serde(rename = "operation.remove-members")]
+    OperationRemoveMembers { id: u64, ids: Vec<u64> },
+    #[serde(rename = "operation.set-kind")]
+    OperationSetKind { id: u64, kind: OperationKind },
+    /// Rename an operation; the name is trimmed and must not be empty. Undoable.
+    #[serde(rename = "operation.rename")]
+    OperationRename { id: u64, name: String },
+    #[serde(rename = "operation.set-settings")]
+    OperationSetSettings {
+        id: u64,
+        settings: OperationSettings,
+    },
+    /// Set or clear (`null`) an operation's material colour, `#rrggbb`.
+    #[serde(rename = "operation.set-color")]
+    OperationSetColor { id: u64, color: Option<String> },
+    #[serde(rename = "operation.set-visible")]
+    OperationSetVisible { id: u64, visible: bool },
+    /// Lock or unlock an operation: its shapes cannot be selected or edited while locked.
+    #[serde(rename = "operation.set-locked")]
+    OperationSetLocked { id: u64, locked: bool },
+    /// Move operation `from` to position `to` (both indices into `Document::operations`);
+    /// the pass order is the operations order.
+    #[serde(rename = "operation.move")]
+    OperationMove { from: usize, to: usize },
+    /// Move (or with `copy`, add) member shapes from operation `from` to
+    /// operation `to`; one undo step, and a no-op for shapes already there.
+    #[serde(rename = "operation.move-members")]
+    OperationMoveMembers {
+        from: u64,
+        to: u64,
+        ids: Vec<u64>,
+        #[serde(default)]
+        copy: bool,
+    },
+    /// Delete an operation and its memberships; the shapes' geometry stays in `Document::shapes`.
+    #[serde(rename = "operation.delete")]
+    OperationDelete { id: u64 },
     /// Add a page beside the existing ones. Size comes from `preset`, or from `width_mm`
     /// and `height_mm` for `custom` (which also override a preset); `orientation` swaps
     /// sides. Answers the new page index.
@@ -477,6 +551,118 @@ fn invalid(message: String) -> EngineError {
     EngineError::Invalid(message)
 }
 
+/// Legacy `CutStyle` input mapped onto the operation kinds (D-16): Cut/Engrave become
+/// the matching `OperationKind`; never a per-shape style.
+pub fn op_of_style(style: CutStyle) -> Option<OperationKind> {
+    Some(match style {
+        CutStyle::Cut => OperationKind::Cut,
+        CutStyle::Engrave => OperationKind::Engrave,
+    })
+}
+
+/// The legacy `CutStyle` a shape's owning operation maps back to.
+pub fn style_of_shape(doc: &Document, id: u64) -> CutStyle {
+    doc.operation_of_shape(id)
+        .map_or(CutStyle::Cut, |op| match op.kind {
+            OperationKind::Engrave => CutStyle::Engrave,
+            _ => CutStyle::Cut,
+        })
+}
+
+/// Appends ids not already present; never touches `Document.shapes`.
+pub(crate) fn add_members(doc: &mut Document, layer_index: usize, ids: &[u64]) {
+    if let Some(layer) = doc.layers.get_mut(layer_index) {
+        for id in ids {
+            if !layer.members.contains(id) {
+                layer.members.push(*id);
+            }
+        }
+    }
+}
+
+/// Retains ids not in the removal set; a no-op for absent members.
+pub(crate) fn remove_members(doc: &mut Document, layer_index: usize, ids: &[u64]) {
+    if let Some(layer) = doc.layers.get_mut(layer_index) {
+        layer.members.retain(|m| !ids.contains(m));
+    }
+}
+
+/// Id of an existing operation with the same kind and settings, otherwise a new
+/// operation is appended. Never removes memberships from other operations.
+pub(crate) fn ensure_operation(
+    doc: &mut Document,
+    kind: OperationKind,
+    settings: OperationSettings,
+) -> u64 {
+    if let Some(op) = doc
+        .operations
+        .iter()
+        .find(|o| o.kind == kind && o.settings == settings)
+    {
+        return op.id;
+    }
+    let id = doc.next_operation_id();
+    doc.operations.push(Operation {
+        id,
+        name: kind.kind_name().to_string(),
+        kind,
+        settings,
+        color: None,
+        visible: true,
+        locked: false,
+        members: Vec::new(),
+        icon: None,
+    });
+    id
+}
+
+/// Appends ids not already present to an operation; never touches `Document.shapes`.
+pub(crate) fn op_add_members(doc: &mut Document, op_id: u64, ids: &[u64]) {
+    if let Some(op) = doc.operations.iter_mut().find(|o| o.id == op_id) {
+        for id in ids {
+            if !op.members.contains(id) {
+                op.members.push(*id);
+            }
+        }
+    }
+}
+
+/// Retains ids not in the removal set; a no-op for absent members.
+pub(crate) fn op_remove_members(doc: &mut Document, op_id: u64, ids: &[u64]) {
+    if let Some(op) = doc.operations.iter_mut().find(|o| o.id == op_id) {
+        op.members.retain(|m| !ids.contains(m));
+    }
+}
+
+/// Position of operation `id`, with a calm error naming the command.
+fn op_index(engine: &Engine, id: u64, command: &str) -> Result<usize, EngineError> {
+    engine
+        .doc
+        .operations
+        .iter()
+        .position(|o| o.id == id)
+        .ok_or_else(|| {
+            invalid(format!(
+                "{command}: no operation has id {id} (document has {})",
+                engine.doc.operations.len()
+            ))
+        })
+}
+
+/// The operation belonging to a layer (deprecated Layer* alias): the one named after
+/// the layer with the same members, else the first with the same member set.
+fn layer_operation(doc: &Document, layer_index: usize) -> Option<usize> {
+    let layer = doc.layers.get(layer_index)?;
+    doc.operations
+        .iter()
+        .position(|o| o.name == layer.name && o.members == layer.members)
+        .or_else(|| {
+            doc.operations
+                .iter()
+                .position(|o| o.members == layer.members)
+        })
+}
+
 /// Entry point from [`Engine::run`].
 pub(crate) fn run(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, EngineError> {
     if let Some(result) = query(engine, &command) {
@@ -520,17 +706,22 @@ fn selection(ids: Vec<u64>) -> Result<Effect, EngineError> {
 
 /// Shapes a selection may contain: on a visible, unlocked layer, not hidden or locked.
 fn selectable(engine: &Engine, include_templates: bool) -> Vec<(usize, u64)> {
-    engine
-        .doc
-        .layers
+    let doc = &engine.doc;
+    let guide: std::collections::BTreeSet<u64> = doc
+        .operations
         .iter()
-        .enumerate()
-        .filter(|(_, l)| l.visible && !l.locked && (include_templates || !l.template))
-        .flat_map(|(i, l)| {
-            l.shapes
+        .filter(|o| o.kind.is_guide())
+        .flat_map(|o| o.members.iter().copied())
+        .collect();
+    doc.shapes()
+        .filter(|s| !s.hidden && !s.locked)
+        .filter(|s| include_templates || !guide.contains(&s.id))
+        .filter_map(|s| {
+            doc.layers
                 .iter()
-                .filter(|s| !s.hidden && !s.locked)
-                .map(move |s| (i, s.id))
+                .enumerate()
+                .find(|(_, l)| l.visible && !l.locked && l.members.contains(&s.id))
+                .map(|(i, _)| (i, s.id))
         })
         .collect()
 }
@@ -586,17 +777,15 @@ fn query(engine: &Engine, command: &DocumentCommand) -> Option<Result<Effect, En
                     "select.by-color: tolerance must be 0-442".to_string(),
                 )));
             }
-            let near = |li: usize| {
-                doc.layers
-                    .get(li)
-                    .and_then(|l| l.color.as_deref())
-                    .and_then(parse_hex_color)
-                    .is_some_and(|c| color_distance(c, rgb) <= *tolerance)
-            };
             selection(
                 selectable(engine, false)
                     .into_iter()
-                    .filter(|(li, _)| near(*li))
+                    .filter(|(_, id)| {
+                        doc.operation_of_shape(*id)
+                            .and_then(|o| o.color.as_deref())
+                            .and_then(parse_hex_color)
+                            .is_some_and(|c| color_distance(c, rgb) <= *tolerance)
+                    })
                     .map(|(_, id)| id)
                     .collect(),
             )
@@ -604,7 +793,11 @@ fn query(engine: &Engine, command: &DocumentCommand) -> Option<Result<Effect, En
         DocumentCommand::SelectByOperation { style } => selection(
             selectable(engine, false)
                 .into_iter()
-                .filter(|(_, id)| doc.get_shape(*id).is_some_and(|s| s.style == *style))
+                .filter(|(_, id)| {
+                    let wanted = op_of_style(*style);
+                    doc.operation_of_shape(*id)
+                        .is_some_and(|o| Some(o.kind) == wanted)
+                })
                 .map(|(_, id)| id)
                 .collect(),
         ),
@@ -692,7 +885,7 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             let ids = editable_ids(engine, &ids, "shapes.arrange")?;
             let selected: BTreeSet<u64> = ids.iter().copied().collect();
             for layer in &mut engine.doc.layers {
-                arrange(&mut layer.shapes, &selected, order);
+                arrange_members(&mut layer.members, &selected, order);
             }
             Ok(Effect::ShapesEdited { ids })
         }
@@ -706,19 +899,18 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                 )));
             }
             let selected: BTreeSet<u64> = ids.iter().copied().collect();
-            let mut moved = Vec::new();
             for l in &mut doc.layers {
-                let (take, keep): (Vec<_>, Vec<_>) =
-                    l.shapes.drain(..).partition(|s| selected.contains(&s.id));
-                l.shapes = keep;
-                moved.extend(take);
+                l.members.retain(|m| !selected.contains(m));
             }
-            let Some(l) = doc.layers.get_mut(target) else {
-                return Err(EngineError::Internal("layer disappeared".to_string()));
-            };
-            for mut shape in moved {
-                shape.style = l.kind;
-                l.shapes.push(shape);
+            add_members(doc, target, &ids);
+            // Production follows the move: shapes leave every operation and join the
+            // target layer's operation, if it has one.
+            for op in doc.operations.iter_mut() {
+                op.members.retain(|m| !selected.contains(m));
+            }
+            let name = doc.layers[target].name.clone();
+            if let Some(op_id) = doc.operations.iter().find(|o| o.name == name).map(|o| o.id) {
+                op_add_members(doc, op_id, &ids);
             }
             Ok(Effect::ShapesStyled { ids })
         }
@@ -747,13 +939,104 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             changed
         }
         DocumentCommand::LayerSetTemplate { index, template } => {
+            // Deprecated alias: the layer's operation (the one covering exactly its
+            // members) becomes Guide, or is removed when unset.
             let index = layer_index(engine, index, "layer.set-template")?;
-            if let Some(l) = engine.doc.layers.get_mut(index) {
-                l.template = template;
+            let members = engine.doc.layers[index].members.clone();
+            let pos = engine
+                .doc
+                .operations
+                .iter()
+                .position(|o| o.members == members);
+            match (template, pos) {
+                (true, Some(p)) => engine.doc.operations[p].kind = OperationKind::Guide,
+                (true, None) => {
+                    let id = engine.doc.next_operation_id();
+                    let (name, visible, locked) = {
+                        let l = &engine.doc.layers[index];
+                        (l.name.clone(), l.visible, l.locked)
+                    };
+                    engine.doc.operations.push(Operation {
+                        id,
+                        name,
+                        kind: OperationKind::Guide,
+                        settings: OperationSettings::default(),
+                        color: None,
+                        visible,
+                        locked,
+                        members,
+                        icon: None,
+                    });
+                }
+                (false, Some(p)) => {
+                    engine.doc.operations.remove(p);
+                }
+                (false, None) => {}
             }
             changed
         }
+        DocumentCommand::LayerAddMembers { layer, ids } => {
+            let layer = layer_index(engine, layer, "layer.add-members")?;
+            let ids = editable_ids(engine, &ids, "layer.add-members")?;
+            if engine.doc.layers[layer].locked {
+                return Err(invalid(format!(
+                    "layer.add-members: layer {layer} is locked"
+                )));
+            }
+            add_members(&mut engine.doc, layer, &ids);
+            Ok(Effect::LayerMembersChanged { layer, ids })
+        }
+        DocumentCommand::LayerRemoveMembers { layer, ids } => {
+            let layer = layer_index(engine, layer, "layer.remove-members")?;
+            let ids = unique_ids(&ids, "layer.remove-members")?;
+            if engine.doc.layers[layer].locked {
+                return Err(invalid(format!(
+                    "layer.remove-members: layer {layer} is locked"
+                )));
+            }
+            remove_members(&mut engine.doc, layer, &ids);
+            Ok(Effect::LayerMembersChanged { layer, ids })
+        }
+        DocumentCommand::LayerSetOperation { index, operation } => {
+            // Deprecated alias: set/clear the operation covering exactly this layer's
+            // members, creating it with default settings when setting.
+            let index = layer_index(engine, index, "layer.set-operation")?;
+            if engine.doc.layers[index].locked {
+                return Err(invalid(format!(
+                    "layer.set-operation: layer {index} is locked"
+                )));
+            }
+            let members = engine.doc.layers[index].members.clone();
+            let pos = layer_operation(&engine.doc, index);
+            match (operation, pos) {
+                (Some(kind), Some(p)) => engine.doc.operations[p].kind = kind,
+                (Some(kind), None) => {
+                    let id = engine.doc.next_operation_id();
+                    let (name, visible, locked) = {
+                        let l = &engine.doc.layers[index];
+                        (l.name.clone(), l.visible, l.locked)
+                    };
+                    engine.doc.operations.push(Operation {
+                        id,
+                        name,
+                        kind,
+                        settings: OperationSettings::default(),
+                        color: None,
+                        visible,
+                        locked,
+                        members,
+                        icon: None,
+                    });
+                }
+                (None, Some(p)) => {
+                    engine.doc.operations.remove(p);
+                }
+                (None, None) => {}
+            }
+            Ok(Effect::LayerOperationChanged { index })
+        }
         DocumentCommand::LayerSetColor { index, color } => {
+            // Deprecated alias: colour the operation covering exactly this layer's members.
             let index = layer_index(engine, index, "layer.set-color")?;
             let color = match color {
                 None => None,
@@ -761,13 +1044,175 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
                     || invalid("layer.set-color: color must be #rrggbb".to_string()),
                 )?)),
             };
-            if let Some(l) = engine.doc.layers.get_mut(index) {
-                l.color = color;
+            if let Some(p) = layer_operation(&engine.doc, index) {
+                engine.doc.operations[p].color = color;
             }
             changed
         }
         DocumentCommand::LayerColorSync { tolerance, merge } => {
             color_sync(engine, tolerance, merge)
+        }
+        DocumentCommand::OperationCreate {
+            name,
+            kind,
+            settings,
+            color,
+            icon,
+            members,
+        } => {
+            if name.trim().is_empty() {
+                return Err(invalid(
+                    "operation.create: name cannot be empty".to_string(),
+                ));
+            }
+            let color = match color {
+                None => None,
+                Some(text) => Some(format_hex_color(parse_hex_color(&text).ok_or_else(
+                    || invalid("operation.create: color must be #rrggbb".to_string()),
+                )?)),
+            };
+            let op = Operation {
+                id: engine.doc.next_operation_id(),
+                name,
+                kind,
+                settings,
+                color,
+                visible: true,
+                locked: false,
+                members: Vec::new(),
+                icon,
+            };
+            op.validate()
+                .map_err(|e| invalid(format!("operation.create: {e}")))?;
+            let ids = editable_ids(engine, &members, "operation.create")?;
+            let mut op = op;
+            op.members = ids;
+            engine.doc.operations.push(op);
+            changed
+        }
+        DocumentCommand::OperationAddMembers { id, ids } => {
+            let p = op_index(engine, id, "operation.add-members")?;
+            if engine.doc.operations[p].locked {
+                return Err(invalid(format!(
+                    "operation.add-members: operation {id} is locked"
+                )));
+            }
+            let ids = editable_ids(engine, &ids, "operation.add-members")?;
+            op_add_members(&mut engine.doc, id, &ids);
+            Ok(Effect::ShapesStyled { ids })
+        }
+        DocumentCommand::OperationRemoveMembers { id, ids } => {
+            let p = op_index(engine, id, "operation.remove-members")?;
+            if engine.doc.operations[p].locked {
+                return Err(invalid(format!(
+                    "operation.remove-members: operation {id} is locked"
+                )));
+            }
+            let ids = unique_ids(&ids, "operation.remove-members")?;
+            op_remove_members(&mut engine.doc, id, &ids);
+            Ok(Effect::ShapesStyled { ids })
+        }
+        DocumentCommand::OperationSetKind { id, kind } => {
+            let p = op_index(engine, id, "operation.set-kind")?;
+            engine.doc.operations[p].kind = kind;
+            changed
+        }
+        DocumentCommand::OperationRename { id, name } => {
+            let p = op_index(engine, id, "operation.rename")?;
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(invalid(
+                    "operation.rename: name cannot be empty".to_string(),
+                ));
+            }
+            if name.chars().count() > MAX_OPERATION_NAME_CHARS {
+                return Err(invalid(format!(
+                    "operation.rename: name is longer than {MAX_OPERATION_NAME_CHARS} characters"
+                )));
+            }
+            engine.doc.operations[p].name = name.to_string();
+            changed
+        }
+        DocumentCommand::OperationSetSettings { id, settings } => {
+            let p = op_index(engine, id, "operation.set-settings")?;
+            let op = Operation {
+                id,
+                name: engine.doc.operations[p].name.clone(),
+                kind: engine.doc.operations[p].kind,
+                settings: settings.clone(),
+                color: engine.doc.operations[p].color.clone(),
+                visible: engine.doc.operations[p].visible,
+                locked: engine.doc.operations[p].locked,
+                members: engine.doc.operations[p].members.clone(),
+                icon: engine.doc.operations[p].icon.clone(),
+            };
+            op.validate()
+                .map_err(|e| invalid(format!("operation.set-settings: {e}")))?;
+            engine.doc.operations[p].settings = settings;
+            changed
+        }
+        DocumentCommand::OperationSetColor { id, color } => {
+            let p = op_index(engine, id, "operation.set-color")?;
+            let color = match &color {
+                None => None,
+                Some(text) => Some(format_hex_color(parse_hex_color(text).ok_or_else(
+                    || invalid("operation.set-color: color must be #rrggbb".to_string()),
+                )?)),
+            };
+            engine.doc.operations[p].color = color;
+            changed
+        }
+        DocumentCommand::OperationSetVisible { id, visible } => {
+            let p = op_index(engine, id, "operation.set-visible")?;
+            engine.doc.operations[p].visible = visible;
+            changed
+        }
+        DocumentCommand::OperationSetLocked { id, locked } => {
+            let p = op_index(engine, id, "operation.set-locked")?;
+            engine.doc.operations[p].locked = locked;
+            changed
+        }
+        DocumentCommand::OperationMove { from, to } => {
+            if from >= engine.doc.operations.len() || to >= engine.doc.operations.len() {
+                return Err(invalid(format!(
+                    "operation.move: no operation at {from} or {to} (document has {})",
+                    engine.doc.operations.len()
+                )));
+            }
+            let op = engine.doc.operations.remove(from);
+            engine.doc.operations.insert(to, op);
+            changed
+        }
+        DocumentCommand::OperationMoveMembers {
+            from,
+            to,
+            ids,
+            copy,
+        } => {
+            if from == to {
+                return Err(invalid(
+                    "operation.move-members: source and target are the same operation".to_string(),
+                ));
+            }
+            let p_from = op_index(engine, from, "operation.move-members")?;
+            let p_to = op_index(engine, to, "operation.move-members")?;
+            if engine.doc.operations[p_to].locked || (!copy && engine.doc.operations[p_from].locked)
+            {
+                return Err(invalid(
+                    "operation.move-members: operation is locked".to_string(),
+                ));
+            }
+            let ids = editable_ids(engine, &ids, "operation.move-members")?;
+            if !copy {
+                op_remove_members(&mut engine.doc, from, &ids);
+            }
+            op_add_members(&mut engine.doc, to, &ids);
+            Ok(Effect::ShapesStyled { ids })
+        }
+        DocumentCommand::OperationDelete { id } => {
+            let p = op_index(engine, id, "operation.delete")?;
+            engine.doc.operations.remove(p);
+            changed
         }
         DocumentCommand::PageAdd(request) => {
             if engine.doc.pages.len() + 1 >= canvas::MAX_PAGES {
@@ -924,8 +1369,12 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             copy(engine, &ids, "clipboard.cut")?;
             let selected: BTreeSet<u64> = ids.iter().copied().collect();
             for layer in &mut engine.doc.layers {
-                layer.shapes.retain(|s| !selected.contains(&s.id));
+                layer.members.retain(|m| !selected.contains(m));
             }
+            for op in &mut engine.doc.operations {
+                op.members.retain(|m| !selected.contains(m));
+            }
+            engine.doc.shapes.retain(|s| !selected.contains(&s.id));
             Ok(Effect::ShapesRemoved { ids })
         }
         DocumentCommand::ClipboardPaste { mode, offset_mm } => paste(engine, mode, offset_mm),
@@ -1045,33 +1494,29 @@ fn group_create(
 }
 
 /// Reorders one layer's shapes; `selected` may name shapes of other layers.
-fn arrange(
-    shapes: &mut Vec<stencilcraft_doc::Shape>,
-    selected: &BTreeSet<u64>,
-    order: ArrangeOrder,
-) {
-    let picked = |s: &stencilcraft_doc::Shape| selected.contains(&s.id);
+/// Same stacking logic as [`arrange`], on a layer's member ids.
+fn arrange_members(members: &mut Vec<u64>, selected: &BTreeSet<u64>, order: ArrangeOrder) {
+    let picked = |id: &u64| selected.contains(id);
     match order {
         ArrangeOrder::Front | ArrangeOrder::Back => {
-            let (sel, rest): (Vec<_>, Vec<_>) = shapes.drain(..).partition(picked);
-            *shapes = if order == ArrangeOrder::Front {
+            let (sel, rest): (Vec<_>, Vec<_>) = members.drain(..).partition(picked);
+            *members = if order == ArrangeOrder::Front {
                 rest.into_iter().chain(sel).collect()
             } else {
                 sel.into_iter().chain(rest).collect()
             };
         }
-        // One step past the nearest unselected neighbour; a selected block moves as one.
         ArrangeOrder::Forward => {
-            for i in (0..shapes.len().saturating_sub(1)).rev() {
-                if picked(&shapes[i]) && !picked(&shapes[i + 1]) {
-                    shapes.swap(i, i + 1);
+            for i in (0..members.len().saturating_sub(1)).rev() {
+                if picked(&members[i]) && !picked(&members[i + 1]) {
+                    members.swap(i, i + 1);
                 }
             }
         }
         ArrangeOrder::Backward => {
-            for i in 1..shapes.len() {
-                if picked(&shapes[i]) && !picked(&shapes[i - 1]) {
-                    shapes.swap(i, i - 1);
+            for i in 1..members.len() {
+                if picked(&members[i]) && !picked(&members[i - 1]) {
+                    members.swap(i, i - 1);
                 }
             }
         }
@@ -1086,34 +1531,39 @@ fn color_sync(engine: &mut Engine, tolerance: f64, merge: bool) -> Result<Effect
     }
     let doc = &mut engine.doc;
     let mut representatives: Vec<[u8; 3]> = Vec::new();
-    for layer in doc.layers.iter_mut().filter(|l| !l.template) {
-        let Some(rgb) = layer.color.as_deref().and_then(parse_hex_color) else {
+    for op in doc.operations.iter_mut().filter(|o| !o.kind.is_guide()) {
+        let Some(rgb) = op.color.as_deref().and_then(parse_hex_color) else {
             continue;
         };
         match representatives
             .iter()
             .find(|r| color_distance(**r, rgb) <= tolerance)
         {
-            Some(r) => layer.color = Some(format_hex_color(*r)),
+            Some(r) => op.color = Some(format_hex_color(*r)),
             None => representatives.push(rgb),
         }
     }
     if merge {
         let mut i = 0;
-        while i < doc.layers.len() {
-            let key = |l: &stencilcraft_doc::Layer| {
-                (!l.template && !l.locked && l.color.is_some()).then(|| (l.color.clone(), l.kind))
+        while i < doc.operations.len() {
+            let key = |o: &Operation| {
+                (!o.kind.is_guide() && !o.locked && o.color.is_some())
+                    .then(|| (o.color.clone(), o.kind))
             };
-            let Some(target) = doc.layers.get(i).and_then(key) else {
+            let Some(target) = doc.operations.get(i).and_then(key) else {
                 i += 1;
                 continue;
             };
             let mut j = i + 1;
-            while j < doc.layers.len() {
-                if doc.layers.get(j).and_then(key) == Some(target.clone()) {
-                    let merged = doc.layers.remove(j);
-                    if let Some(into) = doc.layers.get_mut(i) {
-                        into.shapes.extend(merged.shapes);
+            while j < doc.operations.len() {
+                if doc.operations.get(j).and_then(key) == Some(target.clone()) {
+                    let merged = doc.operations.remove(j);
+                    if let Some(into) = doc.operations.get_mut(i) {
+                        for m in &merged.members {
+                            if !into.members.contains(m) {
+                                into.members.push(*m);
+                            }
+                        }
                         into.visible |= merged.visible;
                     }
                 } else {
@@ -1237,8 +1687,9 @@ fn guide_make(engine: &mut Engine, ids: &[u64]) -> Result<Effect, EngineError> {
     }
     let selected: BTreeSet<u64> = ids.iter().copied().collect();
     for layer in &mut engine.doc.layers {
-        layer.shapes.retain(|s| !selected.contains(&s.id));
+        layer.members.retain(|m| !selected.contains(m));
     }
+    engine.doc.shapes.retain(|s| !selected.contains(&s.id));
     Ok(Effect::ShapesRemoved { ids })
 }
 
@@ -1263,7 +1714,7 @@ fn guide_release(engine: &mut Engine) -> Result<Effect, EngineError> {
         path.line_to(b);
         let shape = engine
             .doc
-            .push_shape(0, path, CutStyle::Cut)
+            .push_shape(0, path)
             .map_err(|e| invalid(format!("guide.release: {e}")))?;
         ids.push(shape.id);
     }
@@ -1305,12 +1756,9 @@ fn copy(engine: &mut Engine, ids: &[u64], command: &str) -> Result<usize, Engine
     }
     let selected: BTreeSet<u64> = ids.iter().copied().collect();
     let shapes: Vec<_> = doc
-        .layers
-        .iter()
-        .enumerate()
-        .flat_map(|(li, l)| l.shapes.iter().map(move |s| (li, s)))
-        .filter(|(_, s)| selected.contains(&s.id))
-        .map(|(li, s)| (li, s.clone()))
+        .shapes()
+        .filter(|s| selected.contains(&s.id))
+        .map(|s| (doc.layer_of_shape(s.id).unwrap_or(0), s.clone()))
         .collect();
     let whole: BTreeSet<u64> = doc
         .groups
@@ -1362,11 +1810,6 @@ fn paste(engine: &mut Engine, mode: PasteMode, offset_mm: f64) -> Result<Effect,
             .get(*layer)
             .filter(|l| !l.locked)
             .map(|_| *layer)
-            .or_else(|| {
-                doc.layers
-                    .iter()
-                    .rposition(|l| l.takes_new_shapes() && l.kind == shape.style)
-            })
             .or_else(|| doc.layers.iter().rposition(|l| l.takes_new_shapes()))
             .ok_or_else(|| invalid(format!("{NAME}: no unlocked layer to paste into")))?;
         let id = doc.next_shape_id;
@@ -1375,36 +1818,41 @@ fn paste(engine: &mut Engine, mode: PasteMode, offset_mm: f64) -> Result<Effect,
             .ok_or_else(|| EngineError::Internal("shape ids exhausted".to_string()))?;
         let path = transform_path(&shape.path, shift);
         check_finite_path(&path, NAME)?;
-        let Some(l) = doc.layers.get_mut(target) else {
-            return Err(EngineError::Internal("layer disappeared".to_string()));
-        };
         let mut copy = shape.clone();
         copy.id = id;
         copy.path = path;
-        copy.style = l.kind;
         copy.locked = false;
-        let above = (mode == PasteMode::InFront)
-            .then(|| l.shapes.iter().position(|s| s.id == shape.id))
-            .flatten();
-        let behind = (mode == PasteMode::InBack)
-            .then(|| l.shapes.iter().position(|s| s.id == shape.id))
-            .flatten();
-        match above {
-            _ if mode == PasteMode::InBack => {
-                // Directly behind the original; the bottom when it is gone.
-                l.shapes.insert(behind.unwrap_or(0), copy);
-            }
+        doc.shapes.push(copy);
+        let at = match mode {
+            PasteMode::InFront => doc
+                .layers
+                .get(target)
+                .and_then(|l| l.members.iter().position(|m| *m == shape.id))
+                .map(|at| {
+                    let l = doc.layers.get(target).map(|l| &l.members);
+                    at + 1
+                        + l.map_or(0, |ms| {
+                            ms[at + 1..]
+                                .iter()
+                                .take_while(|m| remap.values().any(|v| *v == **m))
+                                .count()
+                        })
+                }),
+            PasteMode::InBack => doc
+                .layers
+                .get(target)
+                .and_then(|l| l.members.iter().position(|m| *m == shape.id)),
+            PasteMode::InPlace | PasteMode::Offset => None,
+        };
+        match at {
             // Directly above the original, after copies already placed there.
             Some(at) => {
-                let at = l.shapes[at + 1..]
-                    .iter()
-                    .take_while(|s| remap.values().any(|v| *v == s.id))
-                    .count()
-                    + at
-                    + 1;
-                l.shapes.insert(at, copy);
+                let at = at.min(doc.layers.get(target).map_or(0, |l| l.members.len()));
+                if let Some(l) = doc.layers.get_mut(target) {
+                    l.members.insert(at, id);
+                }
             }
-            None => l.shapes.push(copy),
+            None => add_members(doc, target, &[id]),
         }
         remap.insert(shape.id, id);
         new_ids.push(id);
@@ -1698,7 +2146,7 @@ pub fn snap(
         .layers
         .iter()
         .filter(|l| l.visible)
-        .flat_map(|l| &l.shapes)
+        .flat_map(|l| l.members.iter().filter_map(|id| doc.get_shape(*id)))
         .filter(|s| !s.hidden && !exclude.contains(&s.id))
         .collect();
     let others: Vec<Rect> = other_shapes.iter().filter_map(|s| s.bounds()).collect();
@@ -1963,8 +2411,7 @@ mod tests {
     fn three() -> Engine {
         let mut doc = Document::default();
         for x in [0.0, 20.0, 40.0] {
-            doc.push_shape(0, rect(x, 0.0, 10.0, 10.0), CutStyle::Cut)
-                .unwrap();
+            doc.push_shape(0, rect(x, 0.0, 10.0, 10.0)).unwrap();
         }
         Engine::new(doc)
     }
@@ -1978,7 +2425,7 @@ mod tests {
     }
 
     fn order(engine: &Engine) -> Vec<u64> {
-        engine.doc.layers[0].shapes.iter().map(|s| s.id).collect()
+        engine.doc.layers[0].members.clone()
     }
 
     #[test]
@@ -2019,6 +2466,33 @@ mod tests {
                 ids: vec![1],
                 degrees: 20.0,
                 axis: DistributionAxis::Vertical,
+            },
+            DocumentCommand::LayerAddMembers {
+                layer: 0,
+                ids: vec![1, 2],
+            },
+            DocumentCommand::LayerRemoveMembers {
+                layer: 0,
+                ids: vec![2],
+            },
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: Some(OperationKind::Cut),
+            },
+            DocumentCommand::OperationCreate {
+                name: "cut".to_string(),
+                kind: OperationKind::Cut,
+                settings: OperationSettings::default(),
+                color: None,
+                icon: None,
+                members: vec![1, 2],
+            },
+            DocumentCommand::OperationMove { from: 0, to: 1 },
+            DocumentCommand::OperationMoveMembers {
+                from: 1,
+                to: 2,
+                ids: vec![1, 2],
+                copy: false,
             },
         ];
         for command in samples {
@@ -2143,7 +2617,7 @@ mod tests {
         let mut e = three();
         e.run(Command::LayerAdd {
             name: "score".to_string(),
-            kind: CutStyle::Engrave,
+            operation: op_of_style(CutStyle::Engrave),
         })
         .unwrap();
         run(
@@ -2153,8 +2627,13 @@ mod tests {
                 layer: 1,
             },
         );
-        assert_eq!(e.doc.layers[1].shapes[0].id, 2);
-        assert_eq!(e.doc.layers[1].shapes[0].style, CutStyle::Engrave);
+        assert_eq!(e.doc.layers[1].members, vec![2]);
+        assert!(
+            e.doc
+                .operations
+                .iter()
+                .any(|o| o.kind == OperationKind::Engrave)
+        );
         run(&mut e, DocumentCommand::LayerMove { from: 1, to: 0 });
         assert_eq!(e.doc.layers[0].name, "score");
         run(
@@ -2230,9 +2709,16 @@ mod tests {
     #[test]
     fn templates_are_not_exported() {
         let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: op_of_style(CutStyle::Cut),
+            },
+        );
         e.run(Command::LayerAdd {
             name: "template".to_string(),
-            kind: CutStyle::Cut,
+            operation: op_of_style(CutStyle::Cut),
         })
         .unwrap();
         run(
@@ -2249,9 +2735,18 @@ mod tests {
                 template: true,
             },
         );
-        assert!(!e.doc.layers[1].is_output());
         let back = Document::load_json(&e.doc.save_json().unwrap()).unwrap();
-        assert!(back.layers[1].template);
+        assert!(
+            back.operations
+                .iter()
+                .any(|o| o.kind == OperationKind::Guide)
+        );
+        assert!(
+            !back
+                .operations
+                .iter()
+                .any(|o| o.is_output() && o.members == back.layers[1].members)
+        );
         let thumb = back.render_thumbnail(64 * 1024);
         assert_eq!(thumb.matches("<path").count(), 2);
     }
@@ -2259,10 +2754,17 @@ mod tests {
     #[test]
     fn color_sync_merges_similar_colours() {
         let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: op_of_style(CutStyle::Cut),
+            },
+        );
         for (name, color) in [("b", "#ff0505"), ("c", "#0000ff"), ("d", "#fa0000")] {
             e.run(Command::LayerAdd {
                 name: name.to_string(),
-                kind: CutStyle::Cut,
+                operation: op_of_style(CutStyle::Cut),
             })
             .unwrap();
             let index = e.doc.layers.len() - 1;
@@ -2281,7 +2783,7 @@ mod tests {
                 color: Some("#FF0000".to_string()),
             },
         );
-        assert_eq!(e.doc.layers[0].color.as_deref(), Some("#ff0000"));
+        assert_eq!(e.doc.operations[0].color.as_deref(), Some("#ff0000"));
         run(
             &mut e,
             DocumentCommand::ShapesMoveToLayer {
@@ -2298,9 +2800,9 @@ mod tests {
         );
         let colors: Vec<_> = e
             .doc
-            .layers
+            .operations
             .iter()
-            .map(|l| l.color.clone().unwrap())
+            .map(|o| o.color.clone().unwrap())
             .collect();
         assert_eq!(colors, ["#ff0000", "#ff0000", "#0000ff", "#ff0000"]);
         let Effect::Selection { ids } = run(
@@ -2321,8 +2823,14 @@ mod tests {
                 merge: true,
             },
         );
-        assert_eq!(e.doc.layers.len(), 2);
-        assert_eq!(e.doc.layers[0].shapes.len(), 3);
+        // Merge folds operations, not geometry layers; shape 3 moved to layer 3.
+        assert_eq!(e.doc.layers.len(), 4);
+        assert_eq!(e.doc.layers[0].members.len(), 2);
+        assert_eq!(
+            e.doc.operations.len(),
+            2,
+            "base+b+d merged into one #ff0000 cut, c stays blue"
+        );
         assert!(
             e.run(Command::Document(DocumentCommand::LayerColorSync {
                 tolerance: f64::NAN,
@@ -2598,8 +3106,7 @@ mod tests {
         path.line_to((100.0, 10.0));
         path.line_to((100.0, 30.0));
         path.close_path();
-        doc.push_shape(0, path, stencilcraft_doc::CutStyle::Cut)
-            .unwrap();
+        doc.push_shape(0, path).unwrap();
         // Just off the page's right edge (x 101.5): the shape's edge at 100 is in reach.
         let query = |within_media| SnapQuery {
             x: 101.5,
@@ -2699,7 +3206,7 @@ mod tests {
     #[test]
     fn smart_guides_offer_equal_spacing() {
         let mut doc = three().doc;
-        doc.layers[0].shapes.truncate(2); // squares at 0..10 and 20..30: gap 10
+        doc.layers[0].members.truncate(2); // squares at 0..10 and 20..30: gap 10
         doc.snap.objects = false;
         // A 10 mm box dropped near x = 41 snaps to x = 40, repeating the 10 mm gap.
         let r = snap_at(&doc, 41.2, 0.0, 10.0, 10.0, vec![]);
@@ -2774,9 +3281,11 @@ mod tests {
             ),
             vec![2]
         );
+        // Geometry layers no longer separate styles; all three shapes stay on
+        // layer 0, and the Engrave operation selects shape 2 alone.
         assert_eq!(
             sel(&mut e, DocumentCommand::SelectByLayer { index: 0 }),
-            vec![1, 3]
+            vec![1, 2, 3]
         );
         assert_eq!(sel(&mut e, DocumentCommand::SelectAll {}).len(), 3);
         assert!(sel(&mut e, DocumentCommand::SelectNone {}).is_empty());
@@ -3103,6 +3612,13 @@ mod tests {
         let mut e = three();
         run(
             &mut e,
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: op_of_style(CutStyle::Cut),
+            },
+        );
+        run(
+            &mut e,
             DocumentCommand::DocumentSetMeta {
                 title: Some("Birthday card".to_string()),
                 notes: Some("12x12 cardstock".to_string()),
@@ -3124,5 +3640,462 @@ mod tests {
         e.run(Command::Undo).unwrap();
         e.run(Command::Undo).unwrap();
         assert!(e.doc.meta.is_empty());
+    }
+
+    #[test]
+    fn layer_add_is_operationless() {
+        let mut e = three();
+        e.run(Command::LayerAdd {
+            name: "notes".to_string(),
+            operation: None,
+        })
+        .unwrap();
+        let layer = &e.doc.layers[1];
+        assert_eq!(layer.name, "notes");
+        assert!(
+            e.doc.operations.is_empty(),
+            "a plain layer add creates no operation"
+        );
+    }
+
+    #[test]
+    fn document_new_has_no_cut() {
+        let mut e = three();
+        e.run(Command::DocumentNew {
+            width_mm: 100.0,
+            height_mm: 50.0,
+        })
+        .unwrap();
+        assert_eq!(e.doc.layers.len(), 1);
+        assert_eq!(e.doc.layers[0].name, "base");
+        assert!(e.doc.operations.is_empty());
+        assert_eq!(e.doc.shape_count(), 0);
+    }
+
+    #[test]
+    fn assign_preserves_geometry() {
+        let mut e = three();
+        let before: Vec<(u64, kurbo::BezPath, Option<kurbo::Rect>)> = e
+            .doc
+            .shapes()
+            .map(|s| (s.id, s.path.clone(), s.bounds()))
+            .collect();
+        run(
+            &mut e,
+            DocumentCommand::LayerAddMembers {
+                layer: 0,
+                ids: vec![1, 2],
+            },
+        );
+        let after: Vec<(u64, kurbo::BezPath, Option<kurbo::Rect>)> = e
+            .doc
+            .shapes()
+            .map(|s| (s.id, s.path.clone(), s.bounds()))
+            .collect();
+        assert_eq!(before, after, "membership must not move geometry");
+    }
+
+    #[test]
+    fn assign_is_additive_and_idempotent() {
+        let mut e = three();
+        e.run(Command::LayerAdd {
+            name: "cut".to_string(),
+            operation: op_of_style(CutStyle::Cut),
+        })
+        .unwrap();
+        let cut = e.doc.layers.len() - 1;
+        run(
+            &mut e,
+            DocumentCommand::LayerAddMembers {
+                layer: cut,
+                ids: vec![1, 2],
+            },
+        );
+        run(
+            &mut e,
+            DocumentCommand::LayerAddMembers {
+                layer: cut,
+                ids: vec![2, 3],
+            },
+        );
+        assert_eq!(e.doc.layers[cut].members, vec![1, 2, 3]);
+        // Shape 2 is still a member of the base layer too: additive, never exclusive.
+        assert!(e.doc.layers[0].members.contains(&2));
+        assert_eq!(e.doc.shape_count(), 3, "membership never duplicates shapes");
+    }
+
+    #[test]
+    fn remove_is_noop_when_absent() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::LayerRemoveMembers {
+                layer: 0,
+                ids: vec![2],
+            },
+        );
+        assert_eq!(e.doc.layers[0].members, vec![1, 3]);
+        run(
+            &mut e,
+            DocumentCommand::LayerRemoveMembers {
+                layer: 0,
+                ids: vec![2],
+            },
+        );
+        assert_eq!(e.doc.layers[0].members, vec![1, 3]);
+        assert_eq!(e.doc.shape_count(), 3, "removal never deletes geometry");
+    }
+
+    #[test]
+    fn assign_rejects_locked_layer() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::LayerSetLocked {
+                index: 0,
+                locked: true,
+            },
+        );
+        assert!(
+            e.run(Command::Document(DocumentCommand::LayerAddMembers {
+                layer: 0,
+                ids: vec![1],
+            }))
+            .is_err()
+        );
+        assert!(
+            e.run(Command::Document(DocumentCommand::LayerRemoveMembers {
+                layer: 0,
+                ids: vec![1],
+            }))
+            .is_err()
+        );
+        assert!(
+            e.run(Command::Document(DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: op_of_style(CutStyle::Cut),
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn set_operation_validates_and_clears() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: Some(OperationKind::Cut),
+            },
+        );
+        assert_eq!(e.doc.operations.len(), 1);
+        assert_eq!(e.doc.operations[0].kind, OperationKind::Cut);
+        assert_eq!(e.doc.operations[0].members, e.doc.layers[0].members);
+        run(
+            &mut e,
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: None,
+            },
+        );
+        assert!(e.doc.operations.is_empty());
+        // An invalid operation (non-finite power) is rejected.
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationCreate {
+                name: "bad".to_string(),
+                kind: OperationKind::Cut,
+                settings: OperationSettings {
+                    power: f64::NAN,
+                    ..OperationSettings::default()
+                },
+                color: None,
+                icon: None,
+                members: vec![],
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn reorder_changes_pass_order() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "cut".to_string(),
+                kind: OperationKind::Cut,
+                settings: OperationSettings::default(),
+                color: None,
+                icon: None,
+                members: vec![1],
+            },
+        );
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "engrave".to_string(),
+                kind: OperationKind::Engrave,
+                settings: OperationSettings::default(),
+                color: None,
+                icon: None,
+                members: vec![2],
+            },
+        );
+        let before: Vec<&str> = e
+            .doc
+            .production_sequence()
+            .map(|(o, _)| o.name.as_str())
+            .collect();
+        assert_eq!(before, ["cut", "engrave"]);
+        run(&mut e, DocumentCommand::OperationMove { from: 1, to: 0 });
+        let after: Vec<&str> = e
+            .doc
+            .production_sequence()
+            .map(|(o, _)| o.name.as_str())
+            .collect();
+        assert_eq!(
+            after,
+            ["engrave", "cut"],
+            "Pass N is derived from operations order"
+        );
+    }
+
+    #[test]
+    fn rename_trims_and_rejects_blank_names() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "cut".to_string(),
+                kind: OperationKind::Cut,
+                settings: OperationSettings::default(),
+                color: None,
+                icon: None,
+                members: vec![1],
+            },
+        );
+        let id = e.doc.operations[0].id;
+        run(
+            &mut e,
+            DocumentCommand::OperationRename {
+                id,
+                name: "  Engrave line  ".to_string(),
+            },
+        );
+        assert_eq!(e.doc.operations[0].name, "Engrave line");
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationRename {
+                id,
+                name: "   ".to_string(),
+            }))
+            .is_err(),
+            "blank names are rejected"
+        );
+        assert!(e.undo());
+        assert_eq!(e.doc.operations[0].name, "cut");
+    }
+
+    #[test]
+    fn move_members_moves_or_copies_between_operations() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "one".to_string(),
+                kind: OperationKind::Cut,
+                settings: OperationSettings::default(),
+                color: None,
+                icon: None,
+                members: vec![1, 2],
+            },
+        );
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "two".to_string(),
+                kind: OperationKind::Engrave,
+                settings: OperationSettings::default(),
+                color: None,
+                icon: None,
+                members: vec![3],
+            },
+        );
+        let one = e.doc.operations[0].id;
+        let two = e.doc.operations[1].id;
+        run(
+            &mut e,
+            DocumentCommand::OperationMoveMembers {
+                from: one,
+                to: two,
+                ids: vec![2],
+                copy: false,
+            },
+        );
+        assert_eq!(e.doc.operations[0].members, [1]);
+        assert_eq!(e.doc.operations[1].members, [3, 2]);
+        run(
+            &mut e,
+            DocumentCommand::OperationMoveMembers {
+                from: one,
+                to: two,
+                ids: vec![1],
+                copy: true,
+            },
+        );
+        assert_eq!(e.doc.operations[0].members, [1]);
+        assert_eq!(e.doc.operations[1].members, [3, 2, 1]);
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationMoveMembers {
+                from: one,
+                to: one,
+                ids: vec![1],
+                copy: false,
+            }))
+            .is_err()
+        );
+        e.run(Command::Undo).unwrap();
+        assert_eq!(e.doc.operations[1].members, [3, 2]);
+    }
+
+    #[test]
+    fn operation_commands_cover_the_full_lifecycle_and_undo() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::OperationCreate {
+                name: "cut".to_string(),
+                kind: OperationKind::Cut,
+                settings: OperationSettings {
+                    power: 80.0,
+                    ..OperationSettings::default()
+                },
+                color: Some("#ff0000".to_string()),
+                icon: Some("star".to_string()),
+                members: vec![1],
+            },
+        );
+        let id = e.doc.operations[0].id;
+        assert_eq!(e.doc.operations[0].kind, OperationKind::Cut);
+        run(
+            &mut e,
+            DocumentCommand::OperationAddMembers {
+                id,
+                ids: vec![2, 3],
+            },
+        );
+        assert_eq!(
+            e.doc.operations[0].members,
+            vec![1, 2, 3],
+            "additive and idempotent (N:M)"
+        );
+        run(
+            &mut e,
+            DocumentCommand::OperationRemoveMembers { id, ids: vec![2] },
+        );
+        assert_eq!(e.doc.operations[0].members, vec![1, 3]);
+        run(
+            &mut e,
+            DocumentCommand::OperationSetKind {
+                id,
+                kind: OperationKind::Engrave,
+            },
+        );
+        assert_eq!(e.doc.operations[0].kind, OperationKind::Engrave);
+        run(
+            &mut e,
+            DocumentCommand::OperationSetSettings {
+                id,
+                settings: OperationSettings {
+                    power: 10.0,
+                    ..OperationSettings::default()
+                },
+            },
+        );
+        assert_eq!(e.doc.operations[0].settings.power, 10.0);
+        run(
+            &mut e,
+            DocumentCommand::OperationSetColor {
+                id,
+                color: Some("#00ff00".to_string()),
+            },
+        );
+        assert_eq!(e.doc.operations[0].color.as_deref(), Some("#00ff00"));
+        run(
+            &mut e,
+            DocumentCommand::OperationSetVisible { id, visible: false },
+        );
+        assert!(!e.doc.operations[0].visible);
+        run(
+            &mut e,
+            DocumentCommand::OperationSetLocked { id, locked: true },
+        );
+        assert!(e.doc.operations[0].locked);
+        assert!(
+            e.doc.shape_locked(1),
+            "a locked operation locks its members"
+        );
+        // Undo restores the previous snapshot step by step.
+        e.run(Command::Undo).unwrap();
+        assert!(!e.doc.operations[0].locked);
+        // Delete removes memberships but never geometry.
+        run(&mut e, DocumentCommand::OperationDelete { id });
+        assert!(e.doc.operations.is_empty());
+        assert_eq!(
+            e.doc.shape_count(),
+            3,
+            "geometry survives operation deletion"
+        );
+        assert_eq!(e.doc.unassigned_shapes().count(), 3);
+        assert!(
+            e.run(Command::Document(DocumentCommand::OperationDelete { id }))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn layer_properties_roundtrip() {
+        let mut e = three();
+        run(
+            &mut e,
+            DocumentCommand::LayerAddMembers {
+                layer: 0,
+                ids: vec![1, 3],
+            },
+        );
+        run(
+            &mut e,
+            DocumentCommand::LayerSetOperation {
+                index: 0,
+                operation: Some(OperationKind::Engrave),
+            },
+        );
+        let json = serde_json::to_value(Command::Document(DocumentCommand::LayerAddMembers {
+            layer: 0,
+            ids: vec![2],
+        }))
+        .unwrap();
+        assert_eq!(json["command"], "layer.add-members");
+        let back: Command = serde_json::from_value(json).unwrap();
+        assert!(matches!(
+            back,
+            Command::Document(DocumentCommand::LayerAddMembers { .. })
+        ));
+        let json = serde_json::to_value(Command::Document(DocumentCommand::LayerRemoveMembers {
+            layer: 0,
+            ids: vec![3],
+        }))
+        .unwrap();
+        assert_eq!(json["command"], "layer.remove-members");
+        let json = serde_json::to_value(Command::Document(DocumentCommand::LayerSetOperation {
+            index: 0,
+            operation: None,
+        }))
+        .unwrap();
+        assert_eq!(json["command"], "layer.set-operation");
+        // The document itself round-trips through its own serde form.
+        let saved = e.doc.save_json().unwrap();
+        let loaded = Document::load_json(&saved).unwrap();
+        assert_eq!(loaded, e.doc);
     }
 }

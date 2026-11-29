@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kurbo::{Affine, BezPath, Rect};
 use serde::{Deserialize, Serialize};
-use stencilcraft_doc::{Document, GroupKind, Operation};
+use stencilcraft_doc::{Document, GroupKind, OperationKind};
 
 use crate::machines::{MachineProfile, MarkStyle, machine};
 use crate::{Result, check_range, invalid};
@@ -184,8 +184,15 @@ fn collect_pieces(doc: &Document) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut attach_index: BTreeMap<u64, usize> = BTreeMap::new();
     for layer in doc.layers.iter().filter(|l| l.visible) {
-        for shape in &layer.shapes {
-            if shape.hidden || shape.operation() == Operation::Guide {
+        for id in &layer.members {
+            let Some(shape) = doc.get_shape(*id) else {
+                continue;
+            };
+            let op = doc.operation_of_shape(*id).map(|o| o.kind);
+            if matches!(op, Some(OperationKind::Guide)) {
+                continue;
+            }
+            if shape.hidden {
                 continue;
             }
             let path = shape.cut_path().into_owned();
@@ -195,15 +202,15 @@ fn collect_pieces(doc: &Document) -> Vec<Piece> {
             if path.elements().is_empty() {
                 continue;
             }
-            let printed = shape.operation() == Operation::PrintThenCut
+            let printed = matches!(op, Some(OperationKind::PrintThenCut))
                 || shape
                     .production
                     .group
                     .as_ref()
                     .is_some_and(|g| g.kind == GroupKind::Flatten);
             let leads = !matches!(
-                shape.operation(),
-                Operation::Draw | Operation::Score | Operation::Engrave
+                op,
+                Some(OperationKind::Draw | OperationKind::Score | OperationKind::Engrave)
             );
             let key = MatKey {
                 print_then_cut: printed,
@@ -795,12 +802,11 @@ pub fn layout_mats(doc: &Document, options: &MatOptions) -> Result<MatLayout> {
 mod tests {
     use super::*;
     use crate::tests::rect;
-    use stencilcraft_doc::CutStyle;
 
     fn doc_with(rects: &[(f64, f64, f64, f64)]) -> Document {
         let mut doc = Document::default();
         for &(x, y, w, h) in rects {
-            doc.push_shape(0, rect(x, y, w, h), CutStyle::Cut).unwrap();
+            doc.push_shape(0, rect(x, y, w, h)).unwrap();
         }
         doc
     }
@@ -846,7 +852,7 @@ mod tests {
         let doc = doc_with(&[(500.0, 500.0, 40.0, 20.0)]);
         let layout = layout_mats(&doc, &MatOptions::default()).unwrap();
         let p = &layout.mats[0].placements[0];
-        let mapped = p.affine() * doc.layers[0].shapes[0].path.clone();
+        let mapped = p.affine() * crate::tests::member(&doc, 0, 0).path.clone();
         let b = stencilcraft_geom::bounds_of_shape(&mapped).unwrap();
         assert!((b.x0 - p.bounds[0]).abs() < 1e-6 && (b.y1 - p.bounds[3]).abs() < 1e-6);
         assert_eq!(p.bounds, [0.0, 0.0, 40.0, 20.0]);
@@ -861,7 +867,7 @@ mod tests {
             (600.0, 500.0, 40.0, 40.0),
             (900.0, 500.0, 40.0, 40.0),
         ]);
-        let all: Vec<u64> = doc.shapes().map(|(_, s)| s.id).collect();
+        let all: Vec<u64> = doc.shapes().map(|s| s.id).collect();
         let ids = all[..3].to_vec();
         let page = Rect::new(0.0, 0.0, 100.0, 100.0);
         let moves = nest_on_page(&doc, &ids, page, 2.0, 0.0).unwrap();
@@ -920,7 +926,7 @@ mod tests {
         p.line_to((-5.0, 5.0));
         p.close_path();
         let mut doc = Document::default();
-        doc.push_shape(0, p, CutStyle::Cut).unwrap();
+        doc.push_shape(0, p).unwrap();
         let options = MatOptions {
             machine: "cricut-joy".to_string(),
             mat_free: true,
@@ -944,9 +950,18 @@ mod tests {
             (50.0, 50.0, 10.0, 10.0),
             (0.0, 0.0, 5.0, 5.0),
         ]);
-        doc.layers[0].shapes[0].production.attach = Some(1);
-        doc.layers[0].shapes[1].production.attach = Some(1);
-        doc.layers[0].shapes[2].production.material = Some("Everyday Iron-On".to_string());
+        doc.get_shape_mut(doc.layers[0].members[0])
+            .unwrap()
+            .production
+            .attach = Some(1);
+        doc.get_shape_mut(doc.layers[0].members[1])
+            .unwrap()
+            .production
+            .attach = Some(1);
+        doc.get_shape_mut(doc.layers[0].members[2])
+            .unwrap()
+            .production
+            .material = Some("Everyday Iron-On".to_string());
         let layout = layout_mats(&doc, &MatOptions::default()).unwrap();
         assert_eq!(layout.mats.len(), 2);
         assert_eq!(layout.mats[0].placements.len(), 1);
@@ -968,11 +983,17 @@ mod tests {
     #[test]
     fn manual_mat_and_size_limits() {
         let mut doc = doc_with(&[(0.0, 0.0, 10.0, 10.0), (0.0, 0.0, 20.0, 20.0)]);
-        doc.layers[0].shapes[1].production.mat = Some(5);
+        doc.get_shape_mut(doc.layers[0].members[1])
+            .unwrap()
+            .production
+            .mat = Some(5);
         let layout = layout_mats(&doc, &MatOptions::default()).unwrap();
         assert_eq!(layout.mats.len(), 2);
         assert_eq!(layout.mats[1].manual, Some(5));
-        doc.layers[0].shapes[1].production.mat = Some(0);
+        doc.get_shape_mut(doc.layers[0].members[1])
+            .unwrap()
+            .production
+            .mat = Some(0);
         let layout = layout_mats(&doc, &MatOptions::default()).unwrap();
         assert_eq!(layout.mats.len(), 1);
         assert_eq!(layout.mats[0].placements.len(), 2);

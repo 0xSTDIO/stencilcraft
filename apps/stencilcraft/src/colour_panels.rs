@@ -204,7 +204,7 @@ impl StencilApp {
     /// The colours in use, with how many shapes have each, for Select by Color.
     pub fn colours_in_use(&self) -> Vec<(ColourTarget, String, Vec<u64>)> {
         let mut out: Vec<(ColourTarget, String, Vec<u64>)> = Vec::new();
-        for (_, shape) in self.engine.doc.shapes() {
+        for shape in self.engine.doc.shapes() {
             if !stencilcraft_ui_egui::is_selectable(shape) {
                 continue;
             }
@@ -306,7 +306,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection([ids[0], ids[1]]);
         app.set_selection_colour(ColourTarget::Fill, Some("#ff0000".into()));
         app.set_selection([ids[2]]);
@@ -339,13 +339,7 @@ mod perforate_tests {
             width: 40.0,
             height: 20.0,
         });
-        let id = app
-            .engine
-            .doc
-            .shapes()
-            .map(|(_, s)| s.id)
-            .next()
-            .expect("rect");
+        let id = app.engine.doc.shapes().map(|s| s.id).next().expect("rect");
         app.set_selection([id]);
         app.perforate = (3.0, 1.0);
         app.perforate_selection();

@@ -536,7 +536,13 @@ impl StencilApp {
             .iter()
             .rev()
             .filter(|layer| layer.visible && !layer.locked)
-            .flat_map(|layer| layer.shapes.iter().rev())
+            .flat_map(|layer| {
+                layer
+                    .members
+                    .iter()
+                    .rev()
+                    .filter_map(|id| self.engine.doc.get_shape(*id))
+            })
             .filter(|shape| stencilcraft_ui_egui::is_selectable(shape))
             .find_map(|shape| {
                 let spec = shape.text.as_deref()?;
@@ -1209,7 +1215,7 @@ mod flow_tests {
             .engine
             .doc
             .shapes()
-            .map(|(_, s)| s.id)
+            .map(|s| s.id)
             .find(|id| *id != text)
             .expect("ellipse");
         app.set_selection([text, ellipse]);

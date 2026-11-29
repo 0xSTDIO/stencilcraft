@@ -166,8 +166,9 @@ fn unit_square_homography(quad: [[f64; 2]; 4]) -> Option<[f64; 8]> {
         for row in 0..8 {
             if row != col {
                 let f = m[row][col] / m[col][col];
-                for c in col..9 {
-                    m[row][c] -= f * m[col][c];
+                let pivot_row = m[col];
+                for (c, cell) in m[row].iter_mut().enumerate().skip(col) {
+                    *cell -= f * pivot_row[c];
                 }
             }
         }

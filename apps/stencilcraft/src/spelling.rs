@@ -37,7 +37,7 @@ impl StencilApp {
         self.engine
             .doc
             .shapes()
-            .filter_map(|(_, shape)| Some((shape.id, shape.text.as_deref()?.text.clone())))
+            .filter_map(|shape| Some((shape.id, shape.text.as_deref()?.text.clone())))
             .filter(|(id, _)| all_layers || selected.is_empty() || selected.contains(id))
             .collect()
     }
@@ -192,8 +192,8 @@ mod tests {
             .engine
             .doc
             .shapes()
-            .filter(|(_, s)| s.text.is_some())
-            .map(|(_, s)| s.id)
+            .filter(|s| s.text.is_some())
+            .map(|s| s.id)
             .collect();
         (app, ids)
     }

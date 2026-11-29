@@ -14,7 +14,40 @@ mod render;
 use std::collections::HashMap;
 
 use kurbo::{BezPath, PathEl, Point, Shape as _};
-use stencilcraft_doc::{CutStyle, Document, Layer};
+use stencilcraft_doc::{CutStyle, Document, Layer, Operation, OperationKind, OperationSettings};
+
+/// The production pass kind a legacy `CutStyle` maps to.
+fn kind_of(style: CutStyle) -> OperationKind {
+    match style {
+        CutStyle::Cut => OperationKind::Cut,
+        CutStyle::Engrave => OperationKind::Engrave,
+    }
+}
+
+/// Finds the operation for `(name, style, color)`, or creates it.
+fn ensure_operation(doc: &mut Document, name: &str, style: CutStyle, color: Option<String>) -> u64 {
+    let kind = kind_of(style);
+    if let Some(op) = doc
+        .operations
+        .iter()
+        .find(|o| o.name == name && o.kind == kind && o.color == color)
+    {
+        return op.id;
+    }
+    let id = doc.next_operation_id();
+    doc.operations.push(Operation {
+        id,
+        name: name.to_string(),
+        kind,
+        settings: OperationSettings::default(),
+        color,
+        visible: true,
+        locked: false,
+        members: Vec::new(),
+        icon: None,
+    });
+    id
+}
 
 pub use handlers::{FORMAT_CAPABILITIES, FormatCapabilities, write_document};
 pub use render::{RenderFormat, render, render_document};
@@ -100,8 +133,14 @@ pub(crate) fn read_format(
         ));
     }
     if matches!(format, Format::Svg | Format::Svgz) {
-        let imported = stencilcraft_svg::import_bytes_with_warnings(bytes, name)
-            .map_err(|error| bad(name, error))?;
+        let imported = stencilcraft_svg::import_bytes_with_warnings_policy(
+            bytes,
+            name,
+            &stencilcraft_svg::ImportPolicy {
+                legacy_style_operations: true,
+            },
+        )
+        .map_err(|error| bad(name, error))?;
         for warning in &imported.warnings {
             eprintln!("{name}: {warning}");
         }
@@ -213,11 +252,13 @@ fn vector_document(
             width_mm: scene.width_mm,
             height_mm: scene.height_mm,
         },
-        layers: vec![Layer::new("cut", CutStyle::Cut)],
+        layers: vec![Layer::new("cut")],
         ..Document::default()
     };
-    let mut layers = HashMap::<(String, bool, Option<String>), usize>::new();
-    layers.insert(("cut".into(), false, None), 0);
+    ensure_operation(&mut doc, "cut", CutStyle::Cut, None);
+    let mut layers = HashMap::<(String, bool, Option<String>), (usize, u64)>::new();
+    let cut_op = doc.operations[0].id;
+    layers.insert(("cut".into(), false, None), (0, cut_op));
     for source in scene.shapes {
         if source.path.elements().is_empty() {
             continue;
@@ -246,29 +287,32 @@ fn vector_document(
             style == CutStyle::Engrave,
             color.clone(),
         );
-        let layer_index = if let Some(index) = layers.get(&key) {
-            *index
+        let (layer_index, op_id) = if let Some(entry) = layers.get(&key) {
+            *entry
         } else {
-            let mut layer = Layer::new(layer_name, style);
-            layer.color = color;
-            doc.layers.push(layer);
+            doc.layers.push(Layer::new(layer_name.clone()));
             let index = doc.layers.len() - 1;
-            layers.insert(key, index);
-            index
+            let op_id = ensure_operation(&mut doc, &layer_name, style, color.clone());
+            layers.insert(key, (index, op_id));
+            (index, op_id)
         };
-        doc.push_shape(layer_index, source.path, style)
-            .map_err(|e| bad(name, e))?;
+        let shape_id = doc
+            .push_shape(layer_index, source.path)
+            .map_err(|e| bad(name, e))?
+            .id;
+        if let Some(op) = doc.operations.iter_mut().find(|o| o.id == op_id) {
+            op.members.push(shape_id);
+        }
     }
     doc.validate().map_err(|e| bad(name, e))?;
     Ok(doc)
 }
 
 /// Scale the art uniformly to fill the page, its corner at the page's.
+#[allow(dead_code)]
 fn fit(doc: &mut Document, (page_w, page_h): (f64, f64)) {
-    let bounds = doc
-        .layers
-        .iter()
-        .filter_map(Layer::bounds)
+    let bounds = (0..doc.layers.len())
+        .filter_map(|i| doc.layer_bounds(i))
         .reduce(|a, b| a.union(b));
     doc.board.width_mm = page_w;
     doc.board.height_mm = page_h;
@@ -282,7 +326,7 @@ fn fit(doc: &mut Document, (page_w, page_h): (f64, f64)) {
         .unwrap_or(1.0);
     let transform =
         kurbo::Affine::scale(scale) * kurbo::Affine::translate(-bounds.origin().to_vec2());
-    for shape in doc.layers.iter_mut().flat_map(|l| l.shapes.iter_mut()) {
+    for shape in &mut doc.shapes {
         shape.path = transform * shape.path.clone();
     }
 }
@@ -291,16 +335,29 @@ fn fit(doc: &mut Document, (page_w, page_h): (f64, f64)) {
 /// within the tolerance is closed. Closed subpaths are left alone.
 fn join_document(doc: &mut Document, tolerance: f64) {
     let mut next_id = doc.next_shape_id;
-    for layer in &mut doc.layers {
-        let mut open = Vec::new();
-        let mut kept = Vec::new();
-        for mut shape in std::mem::take(&mut layer.shapes) {
+    for li in 0..doc.layers.len() {
+        let mut open: Vec<BezPath> = Vec::new();
+        let mut kept: Vec<stencilcraft_doc::Shape> = Vec::new();
+        let old_members = std::mem::take(&mut doc.layers[li].members);
+        let op_id = doc
+            .operations
+            .iter()
+            .find(|o| o.members.iter().any(|m| old_members.contains(m)))
+            .map(|o| o.id);
+        for op in &mut doc.operations {
+            op.members.retain(|m| !old_members.contains(m));
+        }
+        for id in old_members {
+            let Some(pos) = doc.shapes.iter().position(|s| s.id == id) else {
+                continue;
+            };
+            let mut shape = doc.shapes.remove(pos);
             let mut closed = BezPath::new();
             for sub in subpaths(&shape.path) {
                 if matches!(sub.elements().last(), Some(PathEl::ClosePath)) {
                     closed.extend(sub.elements().iter().copied());
                 } else if sub.elements().len() > 1 {
-                    open.push((sub, shape.style));
+                    open.push(sub);
                 }
             }
             if !closed.elements().is_empty() {
@@ -308,27 +365,27 @@ fn join_document(doc: &mut Document, tolerance: f64) {
                 kept.push(shape);
             }
         }
-        for style in [CutStyle::Cut, CutStyle::Engrave] {
-            let group: Vec<BezPath> = open
-                .iter()
-                .filter(|(_, s)| *s == style)
-                .map(|(p, _)| p.clone())
-                .collect();
-            for path in join(group, tolerance) {
-                kept.push(stencilcraft_doc::Shape {
-                    id: next_id,
-                    path,
-                    style,
-                    hidden: false,
-                    locked: false,
-                    tool: None,
-                    text: None,
-                    production: Default::default(),
-                });
-                next_id = next_id.saturating_add(1);
-            }
+        // A layer carries one operation, so all its open subpaths join together.
+        for path in join(open, tolerance) {
+            kept.push(stencilcraft_doc::Shape {
+                id: next_id,
+                path,
+                hidden: false,
+                locked: false,
+                text: None,
+                production: Default::default(),
+            });
+            next_id = next_id.saturating_add(1);
         }
-        layer.shapes = kept;
+        for shape in &kept {
+            doc.layers[li].members.push(shape.id);
+        }
+        if let Some(op_id) = op_id
+            && let Some(op) = doc.operations.iter_mut().find(|o| o.id == op_id)
+        {
+            op.members.extend(kept.iter().map(|s| s.id));
+        }
+        doc.shapes.extend(kept);
     }
     doc.next_shape_id = next_id;
 }
@@ -433,9 +490,8 @@ pub fn join(paths: Vec<BezPath>, tolerance: f64) -> Vec<BezPath> {
 
 /// Bounds of a whole document's art, for callers placing an import.
 pub fn art_bounds(doc: &Document) -> Option<kurbo::Rect> {
-    doc.layers
+    doc.shapes
         .iter()
-        .flat_map(|l| l.shapes.iter())
         .filter_map(|s| s.path.bounding_box().as_rect())
         .reduce(|a, b| a.union(b))
 }

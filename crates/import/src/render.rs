@@ -2,7 +2,7 @@
 //! lines red and engrave lines blue (the SVG exporter's colours), hairlines 0.25 mm.
 
 use craft_raster_codecs::common::Pixels as RgbaImage;
-use stencilcraft_doc::{CutStyle, Document};
+use stencilcraft_doc::{Document, OperationKind};
 use tiny_skia::{Color, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 use stencilcraft_raster::{RasterError, image_pixels};
@@ -91,15 +91,24 @@ pub fn render(doc: &Document, dpi: f64) -> Result<RgbaImage, RasterError> {
         width: (0.25 * scale).max(1.0) as f32,
         ..Stroke::default()
     };
-    for layer in doc.layers.iter().filter(|layer| layer.visible) {
-        for shape in &layer.shapes {
+    for op in doc
+        .operations
+        .iter()
+        .filter(|op| op.visible && !op.kind.is_guide())
+    {
+        let engrave = op.kind == OperationKind::Engrave;
+        for id in &op.members {
+            let Some(shape) = doc.get_shape(*id) else {
+                continue;
+            };
             let mut paint = Paint {
                 anti_alias: true,
                 ..Paint::default()
             };
-            match shape.style {
-                CutStyle::Cut => paint.set_color_rgba8(0xc0, 0x39, 0x2b, 0xff),
-                CutStyle::Engrave => paint.set_color_rgba8(0x2d, 0x6c, 0xdf, 0xff),
+            if engrave {
+                paint.set_color_rgba8(0x2d, 0x6c, 0xdf, 0xff);
+            } else {
+                paint.set_color_rgba8(0xc0, 0x39, 0x2b, 0xff);
             }
             let Some(path) = skia_path(&shape.path, scale) else {
                 continue;
@@ -184,7 +193,18 @@ mod tests {
         path.line_to((20.0, 5.0));
         path.line_to((20.0, 20.0));
         path.close_path();
-        doc.push_shape(0, path, CutStyle::Cut).unwrap();
+        let shape = doc.push_shape(0, path).unwrap();
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![shape.id],
+            icon: None,
+        });
         let img = render(&doc, 300.0).unwrap();
         assert_eq!(img.dimensions(), (300, 300));
         let red = img.pixels().filter(|p| p[0] > 150 && p[1] < 100).count();

@@ -1,6 +1,6 @@
 //! Stencil document adapters for the shared format registry.
 
-use stencilcraft_doc::{CutStyle, Document};
+use stencilcraft_doc::{Document, OperationKind};
 
 use crate::{ImportError, bad};
 
@@ -51,10 +51,15 @@ fn output_scene(
         ));
     }
     let svg_bounds = doc
-        .layers
+        .operations
         .iter()
-        .filter(|layer| !layer.template)
-        .filter_map(stencilcraft_doc::Layer::bounds)
+        .filter(|o| !o.kind.is_guide())
+        .flat_map(|o| {
+            o.members
+                .iter()
+                .filter_map(|id| doc.get_shape(*id))
+                .filter_map(|s| s.bounds())
+        })
         .fold(
             kurbo::Rect::new(0.0, 0.0, board.0, board.1),
             |bounds, layer| bounds.union(layer),
@@ -78,52 +83,40 @@ fn output_scene(
         (board.0, board.1, [0.0, 0.0, board.0, board.1])
     };
     let mut layers = Vec::new();
-    let mut mapped = vec![None; doc.layers.len()];
-    for (source_index, layer) in doc
-        .layers
+    let mut mapped = vec![None; doc.operations.len()];
+    for (source_index, op) in doc
+        .operations
         .iter()
         .enumerate()
-        .filter(|(_, layer)| !layer.template)
+        .filter(|(_, op)| !op.kind.is_guide())
     {
-        let style = layer.kind;
+        let style = Some(&op.kind);
         mapped[source_index] = Some(layers.len());
         layers.push(craft_file_import::write::OutputLayer {
-            name: layer.name.clone(),
-            dxf_name: layer_name(&layer.name),
-            visible: layer.visible,
+            name: op.name.clone(),
+            dxf_name: layer_name(&op.name),
+            visible: op.visible,
             dxf_color_index: layer_color(style) as u8,
-            class: Some(
-                match style {
-                    CutStyle::Cut => "stencilcraft-cut",
-                    CutStyle::Engrave => "stencilcraft-engrave",
-                }
-                .into(),
-            ),
-            data_kind: Some(
-                match style {
-                    CutStyle::Cut => "cut",
-                    CutStyle::Engrave => "engrave",
-                }
-                .into(),
-            ),
+            class: Some(class_for(style).into()),
+            data_kind: Some(op.kind.kind_name().into()),
         });
     }
     let mut paths = Vec::new();
-    for (layer_index, layer) in doc
-        .layers
+    for (op_index, op) in doc
+        .operations
         .iter()
         .enumerate()
-        .filter(|(_, layer)| !layer.template)
+        .filter(|(_, op)| !op.kind.is_guide())
     {
-        let Some(output_layer) = mapped.get(layer_index).copied().flatten() else {
+        let Some(output_layer) = mapped.get(op_index).copied().flatten() else {
             continue;
         };
-        for shape in layer.shapes.iter().filter(|shape| !shape.hidden) {
-            let style = shape.style;
-            let color_rgb = match style {
-                CutStyle::Cut => [192, 57, 43],
-                CutStyle::Engrave => [45, 108, 223],
+        let style = Some(&op.kind);
+        for id in &op.members {
+            let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
+                continue;
             };
+            let color_rgb = color_for(style);
             let pdf = format == craft_file_import::write::WriteFormat::Pdf;
             let dxf = format == craft_file_import::write::WriteFormat::Dxf;
             paths.push(craft_file_import::write::OutputPath {
@@ -136,27 +129,14 @@ fn output_scene(
                 color_rgb,
                 stroke_width_mm: if pdf {
                     0.25
-                } else if style == CutStyle::Cut {
+                } else if matches!(style, Some(OperationKind::Cut)) {
                     0.3
                 } else {
                     0.2
                 },
-                class: Some(
-                    match style {
-                        CutStyle::Cut => "stencilcraft-cut",
-                        CutStyle::Engrave => "stencilcraft-engrave",
-                    }
-                    .into(),
-                ),
-                data_kind: Some(
-                    match style {
-                        CutStyle::Cut => "cut",
-                        CutStyle::Engrave => "engrave",
-                    }
-                    .into(),
-                ),
-                close_open_contours: dxf
-                    && matches!((style, layer.kind), (CutStyle::Cut, _) | (_, CutStyle::Cut)),
+                class: Some(class_for(style).into()),
+                data_kind: Some(op.kind.kind_name().into()),
+                close_open_contours: dxf && matches!(style, Some(OperationKind::Cut)),
             });
         }
     }
@@ -169,10 +149,24 @@ fn output_scene(
     })
 }
 
-fn layer_color(kind: CutStyle) -> i32 {
+fn layer_color(kind: Option<&OperationKind>) -> i32 {
     match kind {
-        CutStyle::Cut => 1,
-        CutStyle::Engrave => 5,
+        Some(OperationKind::Engrave) => 5,
+        _ => 1,
+    }
+}
+
+fn class_for(kind: Option<&OperationKind>) -> &'static str {
+    match kind {
+        Some(OperationKind::Engrave) => "stencilcraft-engrave",
+        _ => "stencilcraft-cut",
+    }
+}
+
+fn color_for(kind: Option<&OperationKind>) -> [u8; 3] {
+    match kind {
+        Some(OperationKind::Engrave) => [45, 108, 223],
+        _ => [192, 57, 43],
     }
 }
 
@@ -208,8 +202,18 @@ mod tests {
         path.line_to((9.0, 1.0));
         path.line_to((9.0, 9.0));
         path.close_path();
-        doc.push_shape(0, path, stencilcraft_doc::CutStyle::Cut)
-            .unwrap();
+        let shape = doc.push_shape(0, path).unwrap();
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![shape.id],
+            icon: None,
+        });
         for ext in ["svg", "dxf", "pdf", "png", "jpg"] {
             let bytes = write_document(&doc, ext, 72.0).unwrap();
             let back =

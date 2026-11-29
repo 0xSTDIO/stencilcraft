@@ -752,8 +752,8 @@ impl StencilApp {
             Ok(scratch
                 .doc
                 .shapes()
-                .filter(|(_, s)| doc.get_shape(s.id).is_none_or(|old| old.path != s.path))
-                .map(|(_, s)| s.path.clone())
+                .filter(|s| doc.get_shape(s.id).is_none_or(|old| old.path != s.path))
+                .map(|s| s.path.clone())
                 .collect())
         });
         self.effect_preview = Some(EffectPreview {
@@ -942,7 +942,7 @@ mod tests {
                 height: h,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection(ids.clone());
         let (path, objects) = app.object_and_path().expect("two shapes");
         assert_eq!(path, ids[0], "the larger rectangle is the path");
@@ -1017,13 +1017,7 @@ mod app_tests {
             width: 60.0,
             height: 40.0,
         });
-        let rect = app
-            .engine
-            .doc
-            .shapes()
-            .map(|(_, s)| s.id)
-            .next()
-            .expect("rect");
+        let rect = app.engine.doc.shapes().map(|s| s.id).next().expect("rect");
         app.set_selection([rect]);
         app.open_effect(EffectMenu::WarpArc);
         assert_eq!(app.effects.kind, Some(EffectKind::Warp));

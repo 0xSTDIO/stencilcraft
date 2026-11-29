@@ -1,6 +1,6 @@
 //! StencilCraft layer and operation mapping to the shared typed DXF writer.
 
-use stencilcraft_doc::{CutStyle, Document};
+use stencilcraft_doc::{Document, OperationKind};
 use stencilcraft_geom::path_to_polylines;
 
 #[derive(Debug, thiserror::Error)]
@@ -11,10 +11,10 @@ pub enum DxfError {
     Model(String),
 }
 
-fn layer_color(kind: CutStyle) -> i32 {
+fn layer_color(kind: Option<&OperationKind>) -> i32 {
     match kind {
-        CutStyle::Cut => 1,
-        CutStyle::Engrave => 5,
+        Some(OperationKind::Engrave) => 5,
+        _ => 1,
     }
 }
 fn layer_name(name: &str) -> String {
@@ -46,12 +46,12 @@ pub fn export(doc: &Document) -> Result<String, DxfError> {
     drawing.metric = true;
     drawing.extents = [0.0, 0.0, doc.board.width_mm, doc.board.height_mm];
     drawing.limits = drawing.extents;
-    for layer in doc.layers.iter().filter(|layer| !layer.template) {
+    for op in doc.operations.iter().filter(|op| !op.kind.is_guide()) {
         drawing.layers.push(craft_dxf::model::Layer {
             handle: None,
-            name: layer_name(&layer.name),
-            color: craft_dxf::model::Color::Index(layer_color(layer.kind) as u8),
-            on: layer.visible,
+            name: layer_name(&op.name),
+            color: craft_dxf::model::Color::Index(layer_color(Some(&op.kind)) as u8),
+            on: op.visible,
             frozen: false,
             vp_freeze_new: false,
             locked: false,
@@ -63,13 +63,13 @@ pub fn export(doc: &Document) -> Result<String, DxfError> {
             description: None,
         });
     }
-    for layer in doc.layers.iter().filter(|layer| !layer.template) {
-        let dxf_layer = layer_name(&layer.name);
-        for shape in layer.shapes.iter().filter(|shape| !shape.hidden) {
-            let close_for_operation = matches!(
-                (shape.style, layer.kind),
-                (CutStyle::Cut, _) | (_, CutStyle::Cut)
-            );
+    for op in doc.operations.iter().filter(|op| !op.kind.is_guide()) {
+        let dxf_layer = layer_name(&op.name);
+        for id in &op.members {
+            let Some(shape) = doc.get_shape(*id).filter(|shape| !shape.hidden) else {
+                continue;
+            };
+            let close_for_operation = op.kind == OperationKind::Cut;
             for polyline in
                 path_to_polylines(&shape.cut_path(), stencilcraft_geom::DEFAULT_FLATTEN_STEPS)
             {
@@ -169,7 +169,19 @@ mod tests {
     #[test]
     fn closed_shape_is_closed_polyline() {
         let mut doc = Document::default();
-        doc.push_shape(0, tri(), CutStyle::Cut).unwrap();
+        doc.layers[0].name = "cut".to_string();
+        doc.push_shape(0, tri()).unwrap();
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![1],
+            icon: None,
+        });
         let dxf = export(&doc).unwrap();
         let entity = parsed_entities(&dxf).remove(0);
         assert_eq!(entity.common.layer, "STENCILCRAFT-CUT");
@@ -183,9 +195,31 @@ mod tests {
     #[test]
     fn layers_carry_operation_colours() {
         let mut doc = Document::default();
-        doc.layers
-            .push(stencilcraft_doc::Layer::new("score", CutStyle::Engrave));
+        doc.layers[0].name = "cut".to_string();
+        doc.layers.push(stencilcraft_doc::Layer::new("score"));
         doc.layers[1].visible = false;
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![],
+            icon: None,
+        });
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 2,
+            name: "score".to_string(),
+            kind: stencilcraft_doc::OperationKind::Engrave,
+            settings: Default::default(),
+            color: None,
+            visible: false,
+            locked: false,
+            members: vec![],
+            icon: None,
+        });
         let dxf = export(&doc).unwrap();
         let layers = parsed_layers(&dxf);
         let cut = layers
@@ -200,18 +234,44 @@ mod tests {
         assert!(cut.on);
         assert_eq!(score.color, craft_dxf::model::Color::Index(5));
         assert!(!score.on);
-        assert_eq!(layer_color(CutStyle::Cut), 1);
-        assert_eq!(layer_color(CutStyle::Engrave), 5);
+        assert_eq!(layer_color(Some(&stencilcraft_doc::OperationKind::Cut)), 1);
+        assert_eq!(
+            layer_color(Some(&stencilcraft_doc::OperationKind::Engrave)),
+            5
+        );
+    }
+
+    fn cut_op(
+        id: u64,
+        name: &str,
+        kind: stencilcraft_doc::OperationKind,
+        members: Vec<u64>,
+    ) -> stencilcraft_doc::Operation {
+        stencilcraft_doc::Operation {
+            id,
+            name: name.to_string(),
+            kind,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members,
+            icon: None,
+        }
     }
 
     #[test]
     fn engrave_layer_names_survive_sanitising() {
         let mut doc = Document::default();
-        doc.layers.push(stencilcraft_doc::Layer::new(
+        doc.layers
+            .push(stencilcraft_doc::Layer::new("scoring pass"));
+        doc.push_shape(1, tri()).unwrap();
+        doc.operations.push(cut_op(
+            2,
             "scoring pass",
-            CutStyle::Engrave,
+            stencilcraft_doc::OperationKind::Engrave,
+            vec![1],
         ));
-        doc.push_shape(1, tri(), CutStyle::Engrave).unwrap();
         let dxf = export(&doc).unwrap();
         let entity = parsed_entities(&dxf).remove(0);
         assert_eq!(entity.common.layer, "STENCILCRAFT-SCORING-PASS");
@@ -230,7 +290,13 @@ mod tests {
         path.line_to((40.0, 20.0));
         path.line_to((10.0, 70.0));
         path.close_path();
-        doc.push_shape(0, path, CutStyle::Cut).unwrap();
+        let shape_id = doc.push_shape(0, path).unwrap().id;
+        doc.operations.push(cut_op(
+            1,
+            "cut",
+            stencilcraft_doc::OperationKind::Cut,
+            vec![shape_id],
+        ));
         let dxf = export(&doc).unwrap();
         let entity = parsed_entities(&dxf).remove(0);
         let craft_dxf::model::EntityKind::LwPolyline(polyline) = entity.kind else {
@@ -251,7 +317,13 @@ mod tests {
         let mut path = kurbo::BezPath::new();
         path.move_to((0.0, -f64::MAX));
         path.line_to((1.0, 0.0));
-        doc.push_shape(0, path, CutStyle::Cut).unwrap();
+        let shape_id = doc.push_shape(0, path).unwrap().id;
+        doc.operations.push(cut_op(
+            1,
+            "cut",
+            stencilcraft_doc::OperationKind::Cut,
+            vec![shape_id],
+        ));
         assert!(matches!(export(&doc), Err(DxfError::Write(_))));
     }
 

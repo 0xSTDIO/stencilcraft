@@ -724,21 +724,37 @@ fn tick_style(index: f64, palette: Palette) -> (f32, egui::Color32) {
     }
 }
 
-/// Colour and stroke weight for one shape, given its production style and the view.
+/// Colour and stroke weight for one shape, given the document (its effective
+/// operation in `Document::operations`) and the view. The operation's material
+/// colour overrides the kind token when set (and parseable); an unparseable
+/// colour falls back to the token, never panics.
 fn shape_visual(
-    shape: &stencilcraft_doc::Shape,
+    doc: &stencilcraft_doc::Document,
+    shape_id: u64,
     view: &View,
     kerf_preview: bool,
     palette: Palette,
 ) -> (egui::Color32, f32) {
+    let op = doc.operation_of_shape(shape_id);
     let line_color = if kerf_preview {
         // The compensated-contours preview: a different line colour so a user can
         // tell what the machine will actually trace.
         palette.kerf_line
+    } else if let Some([r, g, b]) = op
+        .and_then(|op| op.color.as_deref())
+        .and_then(stencilcraft_doc::canvas::parse_hex_color)
+    {
+        egui::Color32::from_rgb(r, g, b)
     } else {
-        match shape.style {
-            stencilcraft_doc::CutStyle::Cut => palette.cut_line,
-            stencilcraft_doc::CutStyle::Engrave => palette.engrave_line,
+        match op.map(|op| op.kind) {
+            Some(
+                stencilcraft_doc::OperationKind::Cut
+                | stencilcraft_doc::OperationKind::KissCut
+                | stencilcraft_doc::OperationKind::DieCut
+                | stencilcraft_doc::OperationKind::PrintThenCut,
+            ) => palette.cut_line,
+            Some(stencilcraft_doc::OperationKind::Guide) | None => palette.text,
+            Some(_) => palette.engrave_line,
         }
     };
     (line_color, 1.5_f32.max(0.4 * view.zoom))
@@ -868,8 +884,14 @@ pub fn paint_document(
         if !layer.visible {
             continue;
         }
-        for shape in layer.shapes.iter().filter(|shape| !shape.hidden) {
-            let (mut color, mut width) = shape_visual(shape, view, options.kerf_preview, palette);
+        for shape in layer
+            .members
+            .iter()
+            .filter_map(|id| doc.get_shape(*id))
+            .filter(|shape| !shape.hidden)
+        {
+            let (mut color, mut width) =
+                shape_visual(doc, shape.id, view, options.kerf_preview, palette);
             if !options.kerf_preview
                 && let Some(line) = shape
                     .production
@@ -902,7 +924,10 @@ pub fn paint_document(
             }
             // A guide layer (shown, never cut) draws in thin grey dashes, so a sizing
             // background never reads as a cut line.
-            let guide = layer.template && !selection.selected_shapes.contains(&shape.id);
+            let guide = doc
+                .operation_of_shape(shape.id)
+                .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
+                && !selection.selected_shapes.contains(&shape.id);
             if guide {
                 color = GUIDE_LAYER_INK;
                 width = 1.0;
@@ -1542,7 +1567,7 @@ pub fn select_shapes_in_rect(
     doc.layers
         .iter()
         .filter(|layer| layer.visible)
-        .flat_map(|layer| layer.shapes.iter())
+        .flat_map(|layer| layer.members.iter().filter_map(|id| doc.get_shape(*id)))
         .filter(|shape| is_selectable(shape))
         .filter(|shape| {
             let Some(bounds) = shape.bounds() else {
@@ -1873,9 +1898,10 @@ pub fn hit_test_shape(
     let tolerance_sq = tolerance_px.max(0.0).powi(2);
     for layer in doc.layers.iter().rev().filter(|layer| layer.visible) {
         for shape in layer
-            .shapes
+            .members
             .iter()
             .rev()
+            .filter_map(|id| doc.get_shape(*id))
             .filter(|shape| is_selectable(shape))
         {
             let polylines = stencilcraft_geom::path_to_polylines(
@@ -2328,8 +2354,8 @@ mod tests {
     #[test]
     fn hit_test_selects_topmost_visible_outline_in_screen_space() {
         let mut doc = simple_square();
-        let first = doc.layers[0].shapes[0].clone();
-        doc.push_shape(0, first.path, first.style).unwrap();
+        let first = doc.get_shape(1).unwrap().clone();
+        doc.push_shape(0, first.path).unwrap();
         let view = View {
             zoom: 2.0,
             pan_mm: egui::Vec2::ZERO,
@@ -2341,14 +2367,14 @@ mod tests {
         assert_eq!(hit_test_shape(&doc, &view, interior, 3.0), None);
         assert_eq!(hit_test_shape(&doc, &view, edge, f32::NAN), None);
         // Locked and hidden shapes fall through to the one below, and box selection skips them.
-        doc.layers[0].shapes[1].locked = true;
+        doc.get_shape_mut(2).unwrap().locked = true;
         assert_eq!(hit_test_shape(&doc, &view, edge, 3.0), Some(1));
-        doc.layers[0].shapes[0].hidden = true;
+        doc.get_shape_mut(1).unwrap().hidden = true;
         assert_eq!(hit_test_shape(&doc, &view, edge, 3.0), None);
         let all = egui::Rect::from_min_max(egui::pos2(-1e4, -1e4), egui::pos2(1e4, 1e4));
         assert!(select_shapes_in_rect(&doc, &view, all, SelectionMode::Intersect).is_empty());
-        doc.layers[0].shapes[0].hidden = false;
-        doc.layers[0].shapes[1].locked = false;
+        doc.get_shape_mut(1).unwrap().hidden = false;
+        doc.get_shape_mut(2).unwrap().locked = false;
         doc.layers[0].visible = false;
         assert_eq!(hit_test_shape(&doc, &view, edge, 3.0), None);
     }
@@ -2356,11 +2382,11 @@ mod tests {
     #[test]
     fn kerf_preview_changes_visuals() {
         let doc = simple_square();
-        let shape = &doc.layers[0].shapes[0];
+        let id = doc.layers[0].members[0];
         let view = View::default();
         let palette = Palette::for_theme(ColorTheme::Dark);
-        let (plain_col, _) = shape_visual(shape, &view, false, palette);
-        let (kerf_col, _) = shape_visual(shape, &view, true, palette);
+        let (plain_col, _) = shape_visual(&doc, id, &view, false, palette);
+        let (kerf_col, _) = shape_visual(&doc, id, &view, true, palette);
         assert_ne!(plain_col, kerf_col);
     }
 
@@ -2382,7 +2408,7 @@ mod tests {
         assert!((view.zoom - 3.5).abs() < 1e-5);
 
         let doc = simple_square();
-        let orig = &doc.layers[0].shapes[0].path;
+        let orig = &doc.get_shape(doc.layers[0].members[0]).unwrap().path;
         let mut subs = bezpath_to_edit_subpaths(orig);
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].knots.len(), 4);
@@ -2637,8 +2663,7 @@ mod tests {
         let mut path = kurbo::BezPath::new();
         path.move_to((10.0, 10.0));
         path.line_to((60.0, 10.0));
-        doc.push_shape(0, path, stencilcraft_doc::CutStyle::Cut)
-            .unwrap();
+        doc.push_shape(0, path).unwrap();
         let view = View::default();
         let clip =
             egui::Rect::from_min_size(egui::pos2(-500.0, -500.0), egui::vec2(2000.0, 2000.0));
@@ -2662,9 +2687,18 @@ mod tests {
             shapes.iter().filter(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == GUIDE_LAYER_INK)).count()
         };
         assert_eq!(grey(&paint(&doc)), 0, "a cut layer is not grey");
-        if let Some(layer) = doc.layers.first_mut() {
-            layer.template = true;
-        }
+        let id = doc.shapes[0].id;
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "guide".to_string(),
+            kind: stencilcraft_doc::OperationKind::Guide,
+            settings: Default::default(),
+            color: None,
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
         assert!(
             grey(&paint(&doc)) > 1,
             "a guide layer's line is grey dashes"

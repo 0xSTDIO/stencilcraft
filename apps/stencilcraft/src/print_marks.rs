@@ -78,9 +78,13 @@ pub fn with_bleed(doc: &Document, bleed_mm: f64) -> Document {
         ..stencilcraft_kerf::OffsetOptions::default()
     };
     let mut next_id = out.next_shape_id;
-    for layer in &mut out.layers {
-        let mut shapes = Vec::with_capacity(layer.shapes.len() * 2);
-        for shape in &layer.shapes {
+    for index in 0..out.layers.len() {
+        let members = out.layers[index].members.clone();
+        let mut kept = Vec::with_capacity(members.len() * 2);
+        for id in members {
+            let Some(shape) = out.get_shape(id).cloned() else {
+                continue;
+            };
             if let Some(fill) = shape.production.fill_color.clone()
                 && let Ok(grown) = stencilcraft_kerf::offset_path(&shape.path, bleed_mm, &offset)
             {
@@ -90,11 +94,12 @@ pub fn with_bleed(doc: &Document, bleed_mm: f64) -> Document {
                 band.path = grown;
                 band.production.line_color = Some(fill);
                 band.text = None;
-                shapes.push(band);
+                kept.push(band.id);
+                out.shapes.push(band);
             }
-            shapes.push(shape.clone());
+            kept.push(shape.id);
         }
-        layer.shapes = shapes;
+        out.layers[index].members = kept;
     }
     out.next_shape_id = next_id;
     out
@@ -127,8 +132,8 @@ impl StencilApp {
             .marks
             .safe_area(doc.board.width_mm, doc.board.height_mm);
         doc.shapes()
-            .filter(|(_, s)| !s.hidden)
-            .filter(|(_, s)| {
+            .filter(|s| !s.hidden)
+            .filter(|s| {
                 let b = s.path.bounding_box();
                 b.x0 < safe.x0 || b.y0 < safe.y0 || b.x1 > safe.x1 || b.y1 > safe.y1
             })
@@ -253,13 +258,7 @@ mod tests {
             1,
             "the corner rectangle is over the marks"
         );
-        let id = app
-            .engine
-            .doc
-            .shapes()
-            .map(|(_, s)| s.id)
-            .last()
-            .expect("rect");
+        let id = app.engine.doc.shapes().map(|s| s.id).last().expect("rect");
         app.set_selection([id]);
         app.set_selection_colour(
             crate::colour_panels::ColourTarget::Fill,
@@ -269,7 +268,6 @@ mod tests {
         assert_eq!(bled.shapes().count(), 3, "one band behind the filled shape");
         let band = bled
             .shapes()
-            .map(|(_, s)| s)
             .find(|s| s.id >= app.engine.doc.next_shape_id)
             .expect("band");
         let b = band.path.bounding_box();

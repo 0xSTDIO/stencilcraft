@@ -63,7 +63,7 @@ impl StencilApp {
         self.select_added(Command::Production(ProductionCommand::Flatten { ids }));
         self.retain_valid_selection();
         if self.selected_shapes.is_empty()
-            && let Some(id) = self.engine.doc.shapes().last().map(|(_, s)| s.id)
+            && let Some(id) = self.engine.doc.shapes().last().map(|s| s.id)
         {
             self.set_selection([id]);
         }
@@ -81,7 +81,7 @@ impl StencilApp {
             .engine
             .doc
             .shapes()
-            .map(|(_, s)| s.id)
+            .map(|s| s.id)
             .filter(|id| self.selected_shapes.contains(id))
             .collect();
         let Some((&mask, clipped)) = order.split_last() else {
@@ -233,7 +233,7 @@ mod tests {
                 height: 10.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         // The third rectangle (topmost) clips the first two.
         app.set_selection(ids.clone());
         app.make_clipping_mask();
@@ -254,7 +254,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection(ids);
         app.live_combine(CombineOp::Unite);
         let (id, op) = app.selected_combine().expect("a live combine");
@@ -287,7 +287,7 @@ mod tests {
                 height: 15.0,
             });
         }
-        app.engine.doc.shapes().map(|(_, s)| s.id).collect()
+        app.engine.doc.shapes().map(|s| s.id).collect()
     }
 
     #[test]
@@ -296,15 +296,15 @@ mod tests {
         let ids = rects(&mut app, 2);
         app.run_command(Command::LayerAdd {
             name: "second".into(),
-            kind: stencilcraft_doc::CutStyle::Cut,
+            operation: None,
         });
         app.set_selection([ids[0]]);
         app.send_to_layer(1);
         assert!(
             app.engine.doc.layers[1]
-                .shapes
+                .members
                 .iter()
-                .any(|s| s.id == ids[0])
+                .any(|id| *id == ids[0])
         );
 
         app.set_selection(ids.clone());

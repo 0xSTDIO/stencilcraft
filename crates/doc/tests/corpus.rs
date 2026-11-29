@@ -20,26 +20,34 @@ const VALID_DOC: &str = r#"{
   "kerf": { "apply_to_exports": false, "width_mm": 0.0 },
   "layers": [
     {
-      "kind": "cut",
+      "members": [1],
       "name": "cut",
-      "shapes": [
-        {
-          "id": 1,
-          "path": [
-            { "MoveTo": { "x": 10.0, "y": 10.0 } },
-            { "LineTo": { "x": 60.0, "y": 10.0 } },
-            { "LineTo": { "x": 60.0, "y": 60.0 } },
-            { "LineTo": { "x": 10.0, "y": 60.0 } },
-            "ClosePath"
-          ],
-          "style": "cut"
-        }
-      ],
       "visible": true
     }
   ],
+  "operations": [
+    {
+      "id": 1,
+      "kind": "cut",
+      "members": [1],
+      "name": "cut",
+      "visible": true
+    }
+  ],
+  "shapes": [
+    {
+      "id": 1,
+      "path": [
+        { "MoveTo": { "x": 10.0, "y": 10.0 } },
+        { "LineTo": { "x": 60.0, "y": 10.0 } },
+        { "LineTo": { "x": 60.0, "y": 60.0 } },
+        { "LineTo": { "x": 10.0, "y": 60.0 } },
+        "ClosePath"
+      ]
+    }
+  ],
   "next-shape-id": 2,
-  "stencilcraft": { "name": "stencilcraft", "version": 1 }
+  "stencilcraft": { "name": "stencilcraft", "version": 2 }
 }"#;
 
 /// Sanity: the corpus seed really is valid, so failures below mean the
@@ -90,15 +98,16 @@ fn pathological_inputs_reject_or_load_but_never_panic() {
         "not json".to_string(),
         "null".to_string(),
         "[]".to_string(),
-        "{\"stencilcraft\": {\"name\": \"stencilcraft\", \"version\": 1}}".to_string(),
+        "{\"stencilcraft\": {\"name\": \"stencilcraft\", \"version\": 2}}".to_string(),
         format!(
-            "{{\"stencilcraft\": {{\"version\": 1}}, \"board\": [{}",
+            "{{\"stencilcraft\": {{\"version\": 2}}, \"board\": [{}",
             "[".repeat(4000)
         ),
         format!("{}1e400{}", "{\"x\": ".repeat(2), "}"),
         "{\"board\": {\"width_mm\": 1}".repeat(200),
         VALID_DOC.replace("width_mm", "widthMM"),
-        VALID_DOC.replace("\"version\": 1", "\"version\": 999"),
+        VALID_DOC.replace("\"version\": 2", "\"version\": 999"),
+        VALID_DOC.replace("\"version\": 2", "\"version\": 1"),
         VALID_DOC.replace("150.0", "-150.0"),
         VALID_DOC.replace("150.0", "1e400"),
         VALID_DOC.replace("150.0", "null"),

@@ -10,7 +10,7 @@
     </g>
     <path d="M40,40 L45,40 L45,45 L40,45 Z" class="stencilcraft-cut"/>
     <g class="group" data-group="1">
-      <path d="M-12.5,60 L-7.5,60 L-7.5,65 L-12.5,65 Z" class="stencilcraft-engrave"/>
+      <path d="M-12.5,60 L-7.5,60 L-7.5,65 L-12.5,65 Z" class="stencilcraft-cut"/>
     </g>
   </g>
   <g class="stencilcraft-engrave" data-kind="engrave" style="display:visible">

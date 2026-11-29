@@ -397,7 +397,7 @@ mod tests {
         let mut app = StencilApp::new(None);
         add_rect(&mut app);
         let first = app.tabs.active;
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection(ids.clone());
         assert!(app.tab_for_new_document(), "a changed tab is not reused");
         let second = app.tabs.active;

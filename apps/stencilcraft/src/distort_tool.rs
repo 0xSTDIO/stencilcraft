@@ -285,13 +285,7 @@ mod tests {
             width: 20.0,
             height: 20.0,
         });
-        let id = app
-            .engine
-            .doc
-            .shapes()
-            .map(|(_, s)| s.id)
-            .next()
-            .expect("rect");
+        let id = app.engine.doc.shapes().map(|s| s.id).next().expect("rect");
         app.begin_distort(1, 1);
         assert!(app.distort.is_none(), "nothing selected");
         app.set_selection([id]);

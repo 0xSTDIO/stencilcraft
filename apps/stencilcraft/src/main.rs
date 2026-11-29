@@ -1131,7 +1131,7 @@ fn machine_paths(doc: &stencilcraft_doc::Document) -> Vec<Vec<(f64, f64)>> {
         if !layer.visible {
             continue;
         }
-        for shape in &layer.shapes {
+        for shape in layer.members.iter().filter_map(|id| doc.get_shape(*id)) {
             for pl in stencilcraft_geom::path_to_polylines(
                 &shape.path,
                 stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
@@ -2233,9 +2233,20 @@ impl StencilApp {
                     .iter()
                     .zip(&doc.layers)
                     .all(|(old, new)| {
-                        old.shapes.len() == new.shapes.len()
-                            && old.shapes.iter().zip(&new.shapes).all(|(old, new)| {
-                                old.id == new.id && old.style == new.style && old.path == new.path
+                        old.members == new.members
+                            && old.members.iter().all(|id| {
+                                let Some(a) = cache.source.get_shape(*id) else {
+                                    return false;
+                                };
+                                let Some(b) = doc.get_shape(*id) else {
+                                    return false;
+                                };
+                                a.id == b.id
+                                    && a.path == b.path
+                                    && stencilcraft_engine::document::style_of_shape(
+                                        &cache.source,
+                                        *id,
+                                    ) == stencilcraft_engine::document::style_of_shape(doc, *id)
                             })
                     })
         });
@@ -2338,7 +2349,7 @@ impl StencilApp {
             .engine
             .doc
             .shapes()
-            .map(|(_, shape)| shape.id)
+            .map(|shape| shape.id)
             .collect::<Vec<_>>();
         self.set_selection(ids);
     }
@@ -2431,10 +2442,10 @@ impl StencilApp {
     /// The selected shapes as an SVG document, for the system clipboard.
     fn selection_svg(&self) -> Option<String> {
         let mut doc = self.engine.doc.clone();
+        doc.shapes
+            .retain(|shape| self.selected_shapes.contains(&shape.id));
         for layer in &mut doc.layers {
-            layer
-                .shapes
-                .retain(|shape| self.selected_shapes.contains(&shape.id));
+            layer.members.retain(|id| self.selected_shapes.contains(id));
         }
         let bytes = stencilcraft_import::write_document(&doc, "svg", 300.0).ok()?;
         String::from_utf8(bytes).ok()
@@ -2547,7 +2558,12 @@ impl StencilApp {
             .layers
             .iter()
             .filter(|layer| layer.visible && !layer.locked)
-            .flat_map(|layer| layer.shapes.iter())
+            .flat_map(|layer| {
+                layer
+                    .members
+                    .iter()
+                    .filter_map(|id| self.engine.doc.get_shape(*id))
+            })
             .filter(|shape| stencilcraft_ui_egui::is_selectable(shape))
             .map(|shape| shape.id)
             .collect();
@@ -3166,8 +3182,22 @@ impl StencilApp {
                 .doc
                 .layers
                 .iter()
-                .filter(|layer| layer.visible && !layer.locked && !layer.template)
-                .flat_map(|layer| layer.shapes.iter())
+                .filter(|layer| {
+                    layer.visible
+                        && !layer.locked
+                        && !layer.members.iter().any(|id| {
+                            self.engine
+                                .doc
+                                .operation_of_shape(*id)
+                                .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
+                        })
+                })
+                .flat_map(|layer| {
+                    layer
+                        .members
+                        .iter()
+                        .filter_map(|id| self.engine.doc.get_shape(*id))
+                })
                 .filter(|shape| !shape.hidden && !shape.locked)
                 .map(|shape| shape.id)
                 .collect()
@@ -3617,13 +3647,13 @@ impl StencilApp {
 
     pub fn add_imported_shapes(&mut self, imported: stencilcraft_doc::Document, label: &str) {
         let shapes = imported
-            .layers
-            .into_iter()
-            .flat_map(|layer| {
-                layer
-                    .shapes
-                    .into_iter()
-                    .map(|shape| (shape.path, shape.style))
+            .shapes
+            .iter()
+            .map(|shape| {
+                (
+                    shape.path.clone(),
+                    stencilcraft_engine::document::style_of_shape(&imported, shape.id),
+                )
             })
             .collect::<Vec<_>>();
         let count = shapes.len();
@@ -4292,14 +4322,19 @@ impl StencilApp {
                 let styles: Vec<CutStyle> = self
                     .selected_shapes
                     .iter()
-                    .filter_map(|id| self.engine.doc.get_shape(*id).map(|s| s.style))
+                    .map(|id| stencilcraft_engine::document::style_of_shape(&self.engine.doc, *id))
                     .collect();
                 let same: Vec<u64> = self
                     .engine
                     .doc
                     .shapes()
-                    .filter(|(_, shape)| styles.contains(&shape.style))
-                    .map(|(_, shape)| shape.id)
+                    .filter(|shape| {
+                        styles.contains(&stencilcraft_engine::document::style_of_shape(
+                            &self.engine.doc,
+                            shape.id,
+                        ))
+                    })
+                    .map(|shape| shape.id)
                     .collect();
                 self.set_selection(same);
             }
@@ -4311,11 +4346,11 @@ impl StencilApp {
                     .iter()
                     .filter(|layer| {
                         layer
-                            .shapes
+                            .members
                             .iter()
-                            .any(|shape| self.selected_shapes.contains(&shape.id))
+                            .any(|id| self.selected_shapes.contains(id))
                     })
-                    .flat_map(|layer| layer.shapes.iter().map(|shape| shape.id))
+                    .flat_map(|layer| layer.members.iter().copied())
                     .collect();
                 self.set_selection(same);
             }
@@ -4989,11 +5024,15 @@ impl StencilApp {
             .map(|(i, l)| (i, l.name.clone(), l.visible, l.locked))
             .collect();
         let selected_layer = self.selected_layer.and_then(|i| {
-            self.engine
-                .doc
-                .layers
-                .get(i)
-                .map(|l| (i, l.name.clone(), l.template))
+            self.engine.doc.layers.get(i).map(|l| {
+                let template = l.members.iter().any(|id| {
+                    self.engine
+                        .doc
+                        .operation_of_shape(*id)
+                        .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
+                });
+                (i, l.name.clone(), template)
+            })
         });
         let mut lock_toggles: Vec<(usize, bool)> = Vec::new();
         let mut move_layer: Option<(usize, usize)> = None;
@@ -5006,11 +5045,12 @@ impl StencilApp {
             .engine
             .doc
             .shapes()
-            .map(|(_, s)| {
-                let kind = match s.style {
-                    CutStyle::Cut => "Cut",
-                    CutStyle::Engrave => "Engrave",
-                };
+            .map(|s| {
+                let kind =
+                    match stencilcraft_engine::document::style_of_shape(&self.engine.doc, s.id) {
+                        CutStyle::Cut => "Cut",
+                        CutStyle::Engrave => "Engrave",
+                    };
                 (s.id, format!("#{} {kind}", s.id), !s.hidden, s.locked)
             })
             .collect();
@@ -5191,7 +5231,7 @@ impl StencilApp {
         if add_layer {
             self.run_command(Command::LayerAdd {
                 name: format!("Layer {}", self.engine.doc.layers.len() + 1),
-                kind: CutStyle::Cut,
+                operation: None,
             });
             self.selected_layer = Some(self.engine.doc.layers.len() - 1);
         }
@@ -5393,7 +5433,7 @@ impl StencilApp {
             .iter()
             .map(|layer| {
                 (
-                    format!("{}  ·  {}", layer.name, layer.shapes.len()),
+                    format!("{}  ·  {}", layer.name, layer.members.len()),
                     layer.visible,
                 )
             })
@@ -5424,7 +5464,7 @@ impl StencilApp {
         if add_layer {
             self.run_command(Command::LayerAdd {
                 name: format!("Layer {}", self.engine.doc.layers.len() + 1),
-                kind: stencilcraft_doc::CutStyle::Cut,
+                operation: None,
             });
         }
         // Visibility is document state: it goes through the engine so it undoes.
@@ -5436,7 +5476,11 @@ impl StencilApp {
             .engine
             .doc
             .shapes()
-            .map(|(_, shape)| (shape.id, format!("Shape #{} · {:?}", shape.id, shape.style)))
+            .map(|shape| {
+                let style =
+                    stencilcraft_engine::document::style_of_shape(&self.engine.doc, shape.id);
+                (shape.id, format!("Shape #{} · {:?}", shape.id, style))
+            })
             .collect();
         // The objects list: the list owns the click selection (Shift and Cmd/Ctrl extend it, as
         // the old Shift-click did); the app takes the list's selection when it changes.
@@ -6690,16 +6734,18 @@ impl StencilApp {
                                 .bezier_gesture_base
                                 .take()
                                 .filter(|(id, _)| *id == pid)
-                                .map(|(_, b)| b)
                                 .or_else(|| {
                                     self.engine.doc.get_shape(pid).map(|s| {
-                                        stencilcraft_ui_egui::bezpath_to_edit_subpaths(&s.path)
+                                        (
+                                            pid,
+                                            stencilcraft_ui_egui::bezpath_to_edit_subpaths(&s.path),
+                                        )
                                     })
                                 });
                             self.bezier_live_path = None;
                             if let Some(base) = base {
                                 let mut edited =
-                                    stencilcraft_ui_egui::apply_path_edit(&base, value);
+                                    stencilcraft_ui_egui::apply_path_edit(&base.1, value);
                                 snap_moved_anchor(
                                     &mut edited,
                                     value,
@@ -7257,7 +7303,13 @@ impl StencilApp {
                         .doc
                         .layers
                         .iter()
-                        .flat_map(|layer| layer.shapes.iter().map(|shape| shape.path.clone()))
+                        .flat_map(|layer| {
+                            layer
+                                .members
+                                .iter()
+                                .filter_map(|id| preview.doc.get_shape(*id))
+                                .map(|shape| shape.path.clone())
+                        })
                         .collect();
                     stencilcraft_ui_egui::paint_preview_paths(
                         &painter,
@@ -8437,8 +8489,8 @@ mod tests {
         assert_eq!(cached_preview.board, metadata_only_change.board);
         assert!(!cached_preview.layers[0].visible);
         assert_eq!(
-            cached_preview.layers[0].shapes,
-            first.as_ref().unwrap().layers[0].shapes
+            cached_preview.layers[0].members,
+            first.as_ref().unwrap().layers[0].members
         );
         assert!(!app.update_kerf_preview_cache(&app.engine.doc.clone()));
 
@@ -8597,7 +8649,8 @@ mod tests {
             .doc
             .layers
             .iter()
-            .find_map(|l| l.bounds())
+            .enumerate()
+            .find_map(|(i, _)| app.engine.doc.layer_bounds(i))
             .unwrap();
         assert!(
             (b.x0 - 53.467).abs() < 0.01 && (b.y0 - 51.191).abs() < 0.01,
@@ -9248,7 +9301,7 @@ mod tests {
 
         // Arrange: Bring to Front puts shape 1 last in drawing order.
         app.handle_menu_action(TopMenuAction::Arrange(ArrangeOrder::Front));
-        let order: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let order: Vec<u64> = app.engine.doc.layers[0].members.clone();
         assert_eq!(order.last(), Some(&1), "{order:?}");
 
         // Center to Page works for one shape (it used to need two).
@@ -9333,7 +9386,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.shapes().map(|(_, s)| s.id).collect();
+        let ids: Vec<u64> = app.engine.doc.shapes().map(|s| s.id).collect();
         app.set_selection([ids[0], ids[1]]);
         assert!(
             app.selected_group().is_none(),
@@ -9855,7 +9908,7 @@ mod tests {
             width: 5.0,
             height: 5.0,
         });
-        let shape = app.engine.doc.layers[0].shapes[0].id;
+        let shape = app.engine.doc.layers[0].members[0];
         app.set_selection([shape]);
         assert_eq!(app.selected_image, None, "picking shapes drops the image");
     }
@@ -10421,11 +10474,7 @@ mod tests {
                 height: 20.0,
             });
         }
-        let ids: Vec<u64> = app.engine.doc.layers[0]
-            .shapes
-            .iter()
-            .map(|s| s.id)
-            .collect();
+        let ids: Vec<u64> = app.engine.doc.layers[0].members.clone();
         app.set_selection([ids[0]]);
         app.handle_menu_action(TopMenuAction::SelectNextObject { above: true });
         assert_eq!(app.selected_shapes, vec![ids[1]]);
@@ -10489,7 +10538,11 @@ mod tests {
         let shape = app.engine.doc.get_shape(id).expect("shape");
         let spec = shape.text.as_deref().expect("live text");
         assert_eq!((spec.size, spec.x, spec.y), (24.0, 30.0, 50.0));
-        assert_eq!(shape.style, CutStyle::Engrave, "single-line text is drawn");
+        assert_eq!(
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, id),
+            CutStyle::Engrave,
+            "single-line text is drawn"
+        );
         // Cmd+Z takes back the last key and keeps typing.
         type_events(&mut app, vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
         assert_eq!(app.session_text(), "Hllo rx\n");
@@ -11263,8 +11316,8 @@ mod tests {
         );
         assert!((copy.y0 - original.y0).abs() < 1e-6);
         assert_eq!(
-            app.engine.doc.get_shape(1).unwrap().style,
-            app.engine.doc.get_shape(2).unwrap().style
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, 1),
+            stencilcraft_engine::document::style_of_shape(&app.engine.doc, 2)
         );
     }
 
