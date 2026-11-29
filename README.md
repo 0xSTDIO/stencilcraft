@@ -70,22 +70,23 @@
 
 ## Made in StencilCraft
 
-The artwork previews below are rendered by StencilCraft's own SVG exporter (`stencilcraft-cli run` and
-`tile-preview`) from the [`examples/`](examples) documents it names.
+Explore two original designs created from blank documents using StencilCraft’s own editor tools. Both were saved and reopened as editable native projects.
 
 <table>
 <tr>
-<td width="33%" valign="top">
-  <img src="docs/images/starter-preview.png" alt="The starter document exported to SVG: two cut rectangles and an engraving line on the 100 × 150 mm board" width="100%">
-  <p align="center"><sub><b>Starter</b>: two cut shapes and an engraving line on the default board · <code>examples/starter.stencilcraft</code></sub></p>
+<td width="50%" valign="top">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stencilcraft-editor-rosette-dark.png">
+    <img src="docs/images/stencilcraft-editor-rosette-light.png" alt="StencilCraft displaying a layered Art Deco rosette in teal, jade, ivory and gold" width="100%">
+  </picture>
+  <p align="center"><b>Art Deco rosette</b><br><sub>A geometric medallion built from ellipses, stars and compound shapes.<br><a href="examples/editor-rosette.stencilcraft">Open the project file</a></sub></p>
 </td>
-<td width="33%" valign="top">
-  <img src="docs/images/stencil-frame-preview.png" alt="The stencil-frame document exported with 0.2 mm kerf applied: the outer frame grown outward and the inner counter grown inward" width="100%">
-  <p align="center"><sub><b>Kerf compensation</b>: the outer frame widens while the counter shrinks · <code>examples/stencil-frame.stencilcraft</code></sub></p>
-</td>
-<td width="33%" valign="top">
-  <img src="docs/images/poster-tile-preview.png" alt="The poster document split into tiled sheets with a 10 mm overlap and registration marks" width="100%">
-  <p align="center"><sub><b>Tiling</b>: a 500 × 400 mm board split onto 300 × 300 mm sheets with a 10 mm overlap and registration marks · <code>examples/poster.stencilcraft</code></sub></p>
+<td width="50%" valign="top">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stencilcraft-editor-herbs-label-dark.png">
+    <img src="docs/images/stencilcraft-editor-herbs-label-light.png" alt="StencilCraft displaying an illustrated green and gold Fresh Herbs label" width="100%">
+  </picture>
+  <p align="center"><b>Fresh Herbs label</b><br><sub>A decorative label with editor-created lettering, leaf details and rounded borders.<br><a href="examples/editor-herbs-label.stencilcraft">Open the project file</a></sub></p>
 </td>
 </tr>
 </table>
