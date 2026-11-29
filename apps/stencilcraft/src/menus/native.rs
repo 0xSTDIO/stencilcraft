@@ -20,6 +20,13 @@ pub struct State {
 impl State {
     pub fn install(app: &StencilApp, ctx: &egui::Context) -> Option<Self> {
         let (bar, _) = model(app, text_active(app, ctx));
+        #[cfg(target_os = "macos")]
+        let mut menu = mac::install_with(
+            ctx,
+            &layout(&bar).bar,
+            mac::MacOptions::default().window_list(false),
+        )?;
+        #[cfg(not(target_os = "macos"))]
         let mut menu = mac::install(ctx, &layout(&bar).bar)?;
         menu.set_gate(gate(app, ctx));
         Some(Self {

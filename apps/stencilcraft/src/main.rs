@@ -838,6 +838,7 @@ pub enum TopMenuAction {
     NewFromTemplate,
     OpenDoc,
     OpenRecent(usize),
+    ActivateTab(u64),
     /// The title bar's Home: the start screen, or back to the design.
     ToggleHome,
     SaveDoc,
@@ -4185,6 +4186,7 @@ impl StencilApp {
                 }
             }
             TopMenuAction::ToggleHome => self.home.shown = !self.home.shown,
+            TopMenuAction::ActivateTab(id) => self.switch_tab(id),
             TopMenuAction::OpenRecent(idx) => {
                 if let Some(path) = self.recent_files.get(idx).cloned() {
                     self.open_document(&path);
