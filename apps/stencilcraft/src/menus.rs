@@ -1033,7 +1033,9 @@ fn type_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
 }
 
 fn select(app: &StencilApp) -> Vec<MenuEntry<A>> {
+    use crate::selection_menu::SelectionMatch as S;
     let any = !app.selected_shapes.is_empty();
+    let text = app.selected_text_ids().next().is_some();
     vec![
         item("All", A::SelectAll).shortcut(kbd(CMD, Key::A)).into(),
         item("Deselect", A::Deselect)
@@ -1067,12 +1069,20 @@ fn select(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 todo("Graphic Style"),
                 todo("Shape"),
                 SEP,
-                todo("Font Family"),
-                todo("Font Family & Style"),
-                todo("Font Family, Style & Size"),
-                todo("Font Size"),
-                todo("Text Fill Color"),
-                todo("Text Stroke Color"),
+                when("Font Family", A::SelectMatching(S::FontFamily), text),
+                when(
+                    "Font Family & Style",
+                    A::SelectMatching(S::FontFamilyStyle),
+                    text,
+                ),
+                when(
+                    "Font Family, Style & Size",
+                    A::SelectMatching(S::FontFamilyStyleSize),
+                    text,
+                ),
+                when("Font Size", A::SelectMatching(S::FontSize), text),
+                when("Text Fill Color", A::SelectMatching(S::TextFill), text),
+                when("Text Stroke Color", A::SelectMatching(S::TextStroke), text),
                 SEP,
                 when("Operation (Cut / Engrave)", A::SelectSameStyle, any),
             ],
@@ -1083,8 +1093,8 @@ fn select(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 when("All on Same Layers", A::SelectSameLayer, any),
                 todo("Clipping Masks"),
                 todo("Stray Points"),
-                todo("Open Paths"),
-                todo("All Text Objects"),
+                when("Open Paths", A::SelectMatching(S::OpenPaths), true),
+                when("All Text Objects", A::SelectMatching(S::TextObjects), true),
             ],
         ),
         item("Select by Color…", A::ShowPanel(P::SelectByColor)).into(),

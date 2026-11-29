@@ -527,10 +527,10 @@ pub enum Command {
         #[serde(default)]
         ids: Vec<u64>,
     },
-    /// Query: selectable shapes with the same fill as `id` (operation colour, closed or open).
+    /// Query: selectable shapes with the same fill as `id` (explicit colour, or the default operation colour and contour kind).
     #[serde(rename = "select.same-fill")]
     SelectSameFill { id: u64 },
-    /// Query: selectable shapes with the same stroke (operation colour) as `id`.
+    /// Query: selectable shapes with the same stroke as `id` (explicit colour, or the default operation colour).
     #[serde(rename = "select.same-stroke")]
     SelectSameStroke { id: u64 },
     /// Query: every selectable shape not in `ids`.
@@ -2057,9 +2057,26 @@ impl Engine {
                 let ids = self
                     .selectable_shapes()
                     .filter(|shape| {
-                        document::style_of_shape(&self.doc, shape.id)
-                            == document::style_of_shape(&self.doc, reference.id)
-                            && (!fill || filled(&shape.path) == filled(&reference.path))
+                        let (colour, reference_colour) = if fill {
+                            (
+                                &shape.production.fill_color,
+                                &reference.production.fill_color,
+                            )
+                        } else {
+                            (
+                                &shape.production.line_color,
+                                &reference.production.line_color,
+                            )
+                        };
+                        let same_colour = match (colour, reference_colour) {
+                            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                            (None, None) => {
+                                document::style_of_shape(&self.doc, shape.id)
+                                    == document::style_of_shape(&self.doc, reference.id)
+                            }
+                            _ => false,
+                        };
+                        same_colour && (!fill || filled(&shape.path) == filled(&reference.path))
                     })
                     .map(|shape| shape.id)
                     .collect();

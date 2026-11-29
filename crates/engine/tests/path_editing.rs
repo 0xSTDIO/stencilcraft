@@ -626,6 +626,53 @@ fn locked_shapes_reject_edits_and_hidden_ones_leave_selections() {
 }
 
 #[test]
+fn same_colour_queries_respect_explicit_fill_and_stroke() {
+    let mut e = Engine::default();
+    let a = rect(&mut e, 0.0, 0.0, 10.0, 10.0);
+    let b = rect(&mut e, 20.0, 0.0, 10.0, 10.0);
+    let c = rect(&mut e, 40.0, 0.0, 10.0, 10.0);
+    let d = rect(&mut e, 60.0, 0.0, 10.0, 10.0);
+    for (id, fill, stroke) in [
+        (a, "#ff0000", "#00ff00"),
+        (b, "#FF0000", "#0000ff"),
+        (c, "#0000ff", "#00FF00"),
+        (d, "#ff0000", "#00ff00"),
+    ] {
+        e.run(Command::Production(
+            stencilcraft_engine::ProductionCommand::SetProduction {
+                ids: vec![id],
+                operation: None,
+                line_color: Some(stroke.into()),
+                fill_color: Some(fill.into()),
+                material: None,
+                send: None,
+                clear: Vec::new(),
+            },
+        ))
+        .unwrap();
+    }
+    e.run(Command::ShapesSetHidden {
+        ids: vec![d],
+        hidden: true,
+    })
+    .unwrap();
+    let before = e.doc.clone();
+    let selection = |e: &mut Engine, command| match e.run(command).unwrap() {
+        Effect::Selection { ids } => ids,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        selection(&mut e, Command::SelectSameFill { id: a }),
+        vec![a, b]
+    );
+    assert_eq!(
+        selection(&mut e, Command::SelectSameStroke { id: a }),
+        vec![a, c]
+    );
+    assert_eq!(e.doc, before);
+}
+
+#[test]
 fn node_count_reports_linear_and_bezier_nodes() {
     let mut e = Engine::default();
     rect(&mut e, 0.0, 0.0, 10.0, 10.0);
