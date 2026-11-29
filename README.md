@@ -1,5 +1,14 @@
 <p align="center">
-  <img src="assets/app-icon/stencilcraft.svg" width="128" height="128" alt="StencilCraft icon: a paper stencil with a bridged ring cut-out and a craft knife">
+  <a href="https://getartcraft.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
+      <img alt="ArtCraft" src="docs/brand/artcraft-logo.svg" width="200">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.stencilcraft.png" width="128" height="128" alt="StencilCraft icon: a paper stencil with a bridged ring cut-out and a craft knife">
 </p>
 
 <h1 align="center">StencilCraft</h1>
@@ -10,8 +19,8 @@
 
 <p align="center">
   A fast, open-source stencil workflow for laser, vinyl and blade cutters. It runs natively on
-  macOS, Windows and Linux, and in the browser via WebAssembly (planned). It is one Rust
-  codebase, written from scratch.
+  macOS, Windows and Linux, and in the browser via WebAssembly (planned).<br>
+  <i>By the ArtCraft team.</i>
 </p>
 
 <p align="center">
@@ -23,14 +32,20 @@
   <br>
   <a href="https://github.com/storytold/stencilcraft/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/storytold/stencilcraft/ci.yml?branch=main&style=flat-square&label=CI"></a>
   <a href="https://sonarcloud.io/project/overview?id=storytold_stencilcraft"><img alt="Scanned by SonarCloud" src="https://img.shields.io/badge/Scanned_by-SonarCloud-4b9fd5?style=flat-square&logo=sonarqubecloud&logoColor=white"></a>
+  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/storytold/stencilcraft?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/artcraft"><img alt="Join the ArtCraft community on Discord" src="https://img.shields.io/badge/Join%20us%20on%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" height="40"></a>
+</p>
+
+<p align="center">
+  <a href="https://getartcraft.com/apps/stencilcraft"><b>StencilCraft on getartcraft.com</b></a> ·
+  <a href="https://getartcraft.com/">ArtCraft</a> ·
+  <a href="https://getartcraft.com/apps">All Crafting Apps</a>
 </p>
 
 <br>
-
-<p align="center">
-  <img src="docs/images/shot-1-starter.png" alt="HERO_ALT" width="100%">
-  <br><sub><b>Starter</b>: cut and engrave layers on the board, one shape selected with its properties in the inspector · <code>examples/starter.stencilcraft</code></sub>
-</p>
 
 > [!NOTE]
 > `stencilcraft-cli cut` without `--device` is a **dry run**: it prints the exact
@@ -39,7 +54,6 @@
 > chosen in the Send panel the same way.
 
 <p align="center">
-  <a href="#a-look-around">A look around</a> ·
   <a href="#made-in-stencilcraft">Made in StencilCraft</a> ·
   <a href="#why-stencilcraft">Why StencilCraft</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -47,10 +61,6 @@
   <a href="#downloads">Downloads</a> ·
   <a href="#license-and-credits">License</a>
 </p>
-
-## A look around
-
-LOOK_AROUND
 
 ## Made in StencilCraft
 
@@ -68,7 +78,7 @@ Every image below is rendered by StencilCraft's own SVG exporter (`stencilcraft-
   <p align="center"><sub><b>Kerf compensation</b>: the outer frame widens while the counter shrinks · <code>examples/stencil-frame.stencilcraft</code></sub></p>
 </td>
 <td width="33%" valign="top">
-  <img src="docs/images/poster-tile-preview.png" alt="TILE_ALT" width="100%">
+  <img src="docs/images/poster-tile-preview.png" alt="The poster document split into tiled sheets with a 10 mm overlap and registration marks" width="100%">
   <p align="center"><sub><b>Tiling</b>: a 500 × 400 mm board split onto 300 × 300 mm sheets with a 10 mm overlap and registration marks · <code>examples/poster.stencilcraft</code></sub></p>
 </td>
 </tr>
