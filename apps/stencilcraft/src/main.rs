@@ -1327,7 +1327,9 @@ fn main() -> Result<(), String> {
         options,
         Box::new(move |cc| {
             framework::install(&cc.egui_ctx, install_frame)?;
-            Ok(Box::new(app.with_egui(cc)))
+            let mut app = app.with_egui(cc);
+            app.native_menu = menus::native::State::install(&app, &cc.egui_ctx);
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| format!("stencilcraft: {e}"));
@@ -1511,6 +1513,8 @@ pub struct StencilApp {
     /// The dock's panel specs; one value across frames, so the dock reads them once.
     panel_specs: Tracked<WorkspaceSpecs>,
     pub engine: stencilcraft_engine::Engine,
+    /// The native menu, when the platform can install one; otherwise keep the window menu.
+    native_menu: Option<menus::native::State>,
     pub view: stencilcraft_ui_egui::View,
     pub pending_view_command: Option<CanvasViewCommand>,
     /// Apply status-bar zoom changes at the canvas center once its bounds are known.
@@ -1881,6 +1885,7 @@ impl StencilApp {
             workspace: default_workspace(),
             panel_specs: Tracked::new(WorkspaceSpecs),
             engine,
+            native_menu: None,
             view: stencilcraft_ui_egui::View::default(),
             pending_view_command: None,
             pending_zoom: None,
@@ -4749,7 +4754,9 @@ impl StencilApp {
                             {
                                 chosen_action = Some(TopMenuAction::ToggleHome);
                             }
-                            chosen_action = chosen_action.or(menus::show_bar(ui, &menus));
+                            if self.native_menu.is_none() {
+                                chosen_action = chosen_action.or(menus::show_bar(ui, &menus));
+                            }
                         },
                         |ui, _| {
                             if IconButton::new(theme_icon.clone())
@@ -8169,7 +8176,11 @@ impl eframe::App for StencilApp {
         nightly_session::finish_once(&self.nightly_session, self.unclean_notice_shown);
     }
 
-    fn raw_input_hook(&mut self, ctx: &egui::Context, _raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(mut menu) = self.native_menu.take() {
+            menu.poll(self, ctx, raw_input);
+            self.native_menu = Some(menu);
+        }
         framework::before_input(ctx, self.theme);
     }
 
@@ -8195,6 +8206,10 @@ impl eframe::App for StencilApp {
             ui.ctx().set_theme(egui_theme);
         }
         self.drain_control_requests(ui.ctx());
+        if let Some(mut menu) = self.native_menu.take() {
+            menu.run(self, ui.ctx());
+            self.native_menu = Some(menu);
+        }
         self.handle_keyboard_shortcuts(ui.ctx());
         self.autosave_tick();
         if std::mem::take(&mut self.quit_requested) {
@@ -8260,6 +8275,10 @@ impl eframe::App for StencilApp {
             content.app.request_print(ui.ctx());
         }
         content.app.print_preview_dialog(ui);
+        if let Some(mut menu) = content.app.native_menu.take() {
+            menu.sync(content.app, ui.ctx());
+            content.app.native_menu = Some(menu);
+        }
         ui.ctx().request_repaint();
     }
 }

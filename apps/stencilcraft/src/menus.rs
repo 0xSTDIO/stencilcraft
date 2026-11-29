@@ -4,6 +4,8 @@
 //! "Not yet implemented" tooltip, so the structure is complete and users find where things
 //! will be.
 
+pub mod native;
+
 use std::cell::Cell;
 
 use craft_ui::contract::{Props as _, Show as _, TooltipSpec};
