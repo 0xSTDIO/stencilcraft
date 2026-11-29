@@ -47,7 +47,9 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 use stencilcraft_doc::CutStyle;
 use stencilcraft_engine::document::{DocumentCommand, TransformRequest};
-use stencilcraft_engine::{Alignment, BooleanOperation, Command, DistributionAxis};
+use stencilcraft_engine::{
+    Alignment, BooleanOperation, Command, DistributionAnchor, DistributionAxis,
+};
 
 /// CLI/agent control channel: JSON lines on a TCP socket, one session per
 /// connection (the same session core the CLI's `mcp` mode uses).
@@ -876,6 +878,7 @@ pub enum TopMenuAction {
     Pathfinder(BooleanOperation),
     Align(Alignment),
     Distribute(DistributionAxis),
+    DistributeAnchors(DistributionAnchor),
     /// Rotate the selection by whole degrees (positive is clockwise on screen).
     RotateBy(i16),
     /// Mirror the selection in place: `Horizontal` swaps left and right.
@@ -4433,6 +4436,12 @@ impl StencilApp {
                 self.run_command(Command::ShapesDistribute {
                     ids: self.selected_shapes.clone(),
                     axis,
+                });
+            }
+            TopMenuAction::DistributeAnchors(anchor) => {
+                self.run_command(Command::ShapesDistributeAnchors {
+                    ids: self.selected_shapes.clone(),
+                    anchor,
                 });
             }
             TopMenuAction::RotateBy(degrees) => {

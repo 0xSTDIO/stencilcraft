@@ -196,6 +196,12 @@ pub enum Command {
         ids: Vec<u64>,
         axis: DistributionAxis,
     },
+    /// Evenly distribute a specific edge or center of each selected shape.
+    #[serde(rename = "shapes.distribute-anchors")]
+    ShapesDistributeAnchors {
+        ids: Vec<u64>,
+        anchor: DistributionAnchor,
+    },
     /// Copy the selection once beside itself: the copy's bounds touch the
     /// selection's bounds on `side`, `gap_mm` (finite, ≥ 0) apart.
     #[serde(rename = "shapes.replicate-side")]
@@ -642,6 +648,19 @@ pub enum BooleanOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Alignment {
+    Left,
+    HorizontalCenter,
+    Right,
+    Top,
+    VerticalCenter,
+    Bottom,
+    /// Align both axes in one operation.
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DistributionAnchor {
     Left,
     HorizontalCenter,
     Right,
@@ -1440,6 +1459,15 @@ impl Engine {
                     ));
                 }
                 self.vector_distribute(&ids, axis)
+            }
+            Command::ShapesDistributeAnchors { ids, anchor } => {
+                if ids.len() < 3 || BTreeSet::from_iter(ids.iter().copied()).len() != ids.len() {
+                    return Err(EngineError::Invalid(
+                        "shapes.distribute-anchors: select at least three unique shapes"
+                            .to_string(),
+                    ));
+                }
+                self.vector_distribute_anchors(&ids, anchor)
             }
             Command::ShapesReplicateSide { ids, side, gap_mm } => {
                 const C: &str = "shapes.replicate-side";
@@ -3072,6 +3100,7 @@ impl Engine {
             Alignment::Top => (None, Some("top")),
             Alignment::VerticalCenter => (None, Some("center")),
             Alignment::Bottom => (None, Some("bottom")),
+            Alignment::Center => (Some("center"), Some("center")),
         };
         self.select_nodes(&nodes)?;
         let mut params =
@@ -3109,6 +3138,36 @@ impl Engine {
         self.session
             .execute("object.distributeSpacing", &params)
             .map_err(|error| EngineError::Invalid(format!("shapes.distribute: {error}")))?;
+        self.sync_doc_from_session()?;
+        Ok(Effect::ShapeTransformed {
+            id: ids.first().copied().unwrap_or_default(),
+        })
+    }
+
+    fn vector_distribute_anchors(
+        &mut self,
+        ids: &[u64],
+        anchor: DistributionAnchor,
+    ) -> Result<Effect, EngineError> {
+        const NAME: &str = "shapes.distribute-anchors";
+        let nodes = ids
+            .iter()
+            .map(|id| self.node_for_shape(*id, NAME))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (axis, position) = match anchor {
+            DistributionAnchor::Left => ("horizontal", "left"),
+            DistributionAnchor::HorizontalCenter => ("horizontal", "center"),
+            DistributionAnchor::Right => ("horizontal", "right"),
+            DistributionAnchor::Top => ("vertical", "top"),
+            DistributionAnchor::VerticalCenter => ("vertical", "center"),
+            DistributionAnchor::Bottom => ("vertical", "bottom"),
+        };
+        self.select_nodes(&nodes)?;
+        let mut params = json!({"to": "selection", "bounds": "geometric"});
+        params[axis] = json!(position);
+        self.session
+            .execute("object.distribute", &params)
+            .map_err(invalid(NAME))?;
         self.sync_doc_from_session()?;
         Ok(Effect::ShapeTransformed {
             id: ids.first().copied().unwrap_or_default(),
@@ -3742,6 +3801,7 @@ fn edit_targets(command: &Command) -> Vec<u64> {
         | Command::ShapesAffine { ids, .. }
         | Command::ShapesAlign { ids, .. }
         | Command::ShapesDistribute { ids, .. }
+        | Command::ShapesDistributeAnchors { ids, .. }
         | Command::PathSimplify { ids, .. }
         | Command::PathOutlineStroke { ids, .. }
         | Command::ShapesToPath { ids }
@@ -4719,6 +4779,88 @@ mod tests {
         assert!((b.x0 - a.x1 - (c.x0 - b.x1)).abs() < 1e-9);
         assert!(engine.undo());
         assert_eq!(engine.doc.get_shape(2).unwrap().bounds().unwrap().x0, 30.0);
+    }
+
+    #[test]
+    fn align_both_centers_and_distribute_each_anchor_in_one_edit() {
+        let mut engine = Engine::default();
+        engine
+            .run(Command::ShapeAddPaths {
+                shapes: vec![
+                    (rect_path(0.0, 0.0, 10.0, 20.0), CutStyle::Cut),
+                    (rect_path(25.0, 30.0, 30.0, 15.0), CutStyle::Cut),
+                    (rect_path(100.0, 90.0, 20.0, 35.0), CutStyle::Cut),
+                ],
+            })
+            .unwrap();
+        let before = engine.doc.clone();
+        let bounds = |e: &Engine, id| e.doc.get_shape(id).unwrap().bounds().unwrap();
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-8, "{a} != {b}");
+        engine
+            .run(Command::ShapesAlign {
+                ids: vec![1, 2, 3],
+                alignment: Alignment::Center,
+                to_board: false,
+            })
+            .unwrap();
+        for id in [1, 2, 3] {
+            near(bounds(&engine, id).center().x, 60.0);
+            near(bounds(&engine, id).center().y, 62.5);
+        }
+        assert!(engine.undo());
+        assert_eq!(engine.doc, before);
+
+        for anchor in [
+            DistributionAnchor::Left,
+            DistributionAnchor::HorizontalCenter,
+            DistributionAnchor::Right,
+            DistributionAnchor::Top,
+            DistributionAnchor::VerticalCenter,
+            DistributionAnchor::Bottom,
+        ] {
+            let position = |r: kurbo::Rect| match anchor {
+                DistributionAnchor::Left => r.x0,
+                DistributionAnchor::HorizontalCenter => r.center().x,
+                DistributionAnchor::Right => r.x1,
+                DistributionAnchor::Top => r.y0,
+                DistributionAnchor::VerticalCenter => r.center().y,
+                DistributionAnchor::Bottom => r.y1,
+            };
+            let first = position(bounds(&engine, 1));
+            let last = position(bounds(&engine, 3));
+            let middle_before = bounds(&engine, 2);
+            engine
+                .run(Command::ShapesDistributeAnchors {
+                    ids: vec![1, 2, 3],
+                    anchor,
+                })
+                .unwrap();
+            near(position(bounds(&engine, 1)), first);
+            near(position(bounds(&engine, 2)), (first + last) / 2.0);
+            near(position(bounds(&engine, 3)), last);
+            let middle = bounds(&engine, 2);
+            near(middle.width(), middle_before.width());
+            near(middle.height(), middle_before.height());
+            match anchor {
+                DistributionAnchor::Left
+                | DistributionAnchor::HorizontalCenter
+                | DistributionAnchor::Right => near(middle.y0, middle_before.y0),
+                _ => near(middle.x0, middle_before.x0),
+            }
+            assert!(engine.undo());
+            assert_eq!(engine.doc, before);
+        }
+
+        // Reject invalid targets without changing any shape.
+        assert!(
+            engine
+                .run(Command::ShapesDistributeAnchors {
+                    ids: vec![1, 2, 99],
+                    anchor: DistributionAnchor::Left,
+                })
+                .is_err()
+        );
+        assert_eq!(engine.doc, before);
     }
 
     #[test]

@@ -12,7 +12,9 @@ use craft_ui::menu::{Menu, MenuBar, MenuTitle};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use stencilcraft_doc::CutStyle;
 use stencilcraft_engine::document::{ArrangeOrder, PasteMode};
-use stencilcraft_engine::{Alignment, BooleanOperation, DistributionAxis, NodeAxis};
+use stencilcraft_engine::{
+    Alignment, BooleanOperation, DistributionAnchor, DistributionAxis, NodeAxis,
+};
 
 use crate::panels::{EditAction as E, ScreenSide};
 use crate::{StencilApp, TopMenuAction as A, WorkspacePanel as P};
@@ -560,7 +562,7 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
                 align("Horizontal Align Center", Alignment::HorizontalCenter),
                 align("Horizontal Align Right", Alignment::Right),
                 SEP,
-                todo("Horizontal & Vertical Align Center"),
+                align("Horizontal & Vertical Align Center", Alignment::Center),
                 SEP,
                 align("Vertical Align Top", Alignment::Top),
                 align("Vertical Align Center", Alignment::VerticalCenter),
@@ -577,6 +579,7 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
                         ("Top", Alignment::Top),
                         ("Middle", Alignment::VerticalCenter),
                         ("Bottom", Alignment::Bottom),
+                        ("Horizontal & Vertical Center", Alignment::Center),
                     ]
                     .into_iter()
                     .map(|(label, a)| when(label, A::AlignToKey(a), many))
@@ -587,13 +590,37 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
         sub(
             "Distribute",
             vec![
-                todo("Horizontal Distribute Left"),
-                todo("Horizontal Distribute Center"),
-                todo("Horizontal Distribute Right"),
+                when(
+                    "Horizontal Distribute Left",
+                    A::DistributeAnchors(DistributionAnchor::Left),
+                    app.selected_shapes.len() >= 3,
+                ),
+                when(
+                    "Horizontal Distribute Center",
+                    A::DistributeAnchors(DistributionAnchor::HorizontalCenter),
+                    app.selected_shapes.len() >= 3,
+                ),
+                when(
+                    "Horizontal Distribute Right",
+                    A::DistributeAnchors(DistributionAnchor::Right),
+                    app.selected_shapes.len() >= 3,
+                ),
                 SEP,
-                todo("Vertical Distribute Top"),
-                todo("Vertical Distribute Center"),
-                todo("Vertical Distribute Bottom"),
+                when(
+                    "Vertical Distribute Top",
+                    A::DistributeAnchors(DistributionAnchor::Top),
+                    app.selected_shapes.len() >= 3,
+                ),
+                when(
+                    "Vertical Distribute Center",
+                    A::DistributeAnchors(DistributionAnchor::VerticalCenter),
+                    app.selected_shapes.len() >= 3,
+                ),
+                when(
+                    "Vertical Distribute Bottom",
+                    A::DistributeAnchors(DistributionAnchor::Bottom),
+                    app.selected_shapes.len() >= 3,
+                ),
                 SEP,
                 // Even spacing needs three or more shapes (the engine refuses fewer).
                 when(
@@ -1623,6 +1650,13 @@ mod tests {
             "Transform Again",
             "Transform Each…",
             "Distribute Spacing by Value…",
+            "Horizontal & Vertical Align Center",
+            "Horizontal Distribute Left",
+            "Horizontal Distribute Center",
+            "Horizontal Distribute Right",
+            "Vertical Distribute Top",
+            "Vertical Distribute Center",
+            "Vertical Distribute Bottom",
             "Fill Color",
             "Stroke Color",
             "Replicate",

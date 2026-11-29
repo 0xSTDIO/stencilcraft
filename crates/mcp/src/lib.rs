@@ -801,7 +801,7 @@ fn engine_tool_schema(command: &str) -> (serde_json::Value, serde_json::Value) {
             json!(["ids", "degrees", "axis"]),
         ),
         "shapes.align-to-key" => (
-            json!({"ids": ids, "key": integer, "alignment": {"type": "string", "enum": ["left", "horizontal-center", "right", "top", "vertical-center", "bottom"]}}),
+            json!({"ids": ids, "key": integer, "alignment": {"type": "string", "enum": ["left", "horizontal-center", "right", "top", "vertical-center", "bottom", "center"]}}),
             json!(["ids", "key", "alignment"]),
         ),
         "shapes.distribute-spacing" => (
@@ -1365,7 +1365,7 @@ const ENGINE_TOOLS: &[(&str, &str, &str)] = &[
     (
         "shapes_align_to_key",
         "shapes.align-to-key",
-        "Align objects to a key shape that stays still. Args: ids, key, alignment (left, horizontal-center, right, top, vertical-center, bottom).",
+        "Align objects to a key shape that stays still. Args: ids, key, alignment (left, horizontal-center, right, top, vertical-center, bottom, center for both axes).",
     ),
     (
         "shapes_distribute_spacing",

@@ -2018,6 +2018,7 @@ fn align_to_key(
             Alignment::Top => (0.0, k.y0 - b.y0),
             Alignment::VerticalCenter => (0.0, k.center().y - b.center().y),
             Alignment::Bottom => (0.0, k.y1 - b.y1),
+            Alignment::Center => (k.center().x - b.center().x, k.center().y - b.center().y),
         };
         apply_affine(engine, object, Affine::translate((dx, dy)), NAME)?;
     }
