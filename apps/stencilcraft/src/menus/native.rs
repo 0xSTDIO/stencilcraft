@@ -222,7 +222,7 @@ fn nodes(
                 None => item,
             };
             if let Some(tip) = &row.tooltip {
-                item = item.tooltip(tip.clone());
+                item = item.tooltip(crate::i18n::t(tip));
             }
             item = match action {
                 A::Quit => item.role(ItemRole::Quit),
