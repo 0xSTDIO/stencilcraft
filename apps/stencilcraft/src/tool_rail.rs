@@ -125,7 +125,7 @@ pub struct RailOutput<T> {
 }
 
 /// Draws the rail as a side panel at the left edge, in `columns` (1 or 2) columns, with the column toggle named
-/// `toggle_label` at the top. A click selects a single tool, or opens the group flyout. Right-click
+/// `toggle_label` at the top. A click selects the shown tool. Right-click
 /// and press-and-hold also open a group. `last_used` is updated with `current`.
 pub fn show<T: Clone + PartialEq>(
     ui: &mut egui::Ui,
@@ -208,7 +208,10 @@ fn slot_button<T: Clone + PartialEq>(
     }
     if several {
         button = button
-            .tooltip(format!("{} — click for more tools", shown.tooltip()))
+            .tooltip(format!(
+                "{} — right-click or hold for more tools",
+                shown.tooltip()
+            ))
             .popup(PopupKind::Menu)
             .popup_mark(PopupMark::ToolGroup);
     }
@@ -217,8 +220,8 @@ fn slot_button<T: Clone + PartialEq>(
         return output.clicked().then(|| shown.id.clone());
     }
     let response = &output.response;
-    // The framework button's activation and egui's context-menu event are different paths.
-    // A normal click must also reveal the choices, and a held mouse press is not a touch long-press.
+    // A primary click selects the shown tool; only a hold or secondary click opens the group.
+    // Remember a consumed hold until release, which must not select the shown tool.
     let held = response.is_pointer_button_down_on()
         && ui.input(|i| {
             i.pointer.primary_down()
@@ -230,13 +233,30 @@ fn slot_button<T: Clone + PartialEq>(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(450));
     }
-    let open = output.clicked()
-        || response.secondary_clicked()
+    let hold_id = response.id.with("group-hold");
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    let was_held = ui.ctx().data_mut(|data| {
+        let was_held = data.get_temp::<bool>(hold_id).unwrap_or(false);
+        if primary_down && held {
+            data.insert_temp(hold_id, true);
+        } else if !primary_down {
+            data.remove::<bool>(hold_id);
+        }
+        was_held
+    });
+    let open = response.secondary_clicked()
         || response.container_secondary_clicked()
-        || held;
-    let mut select = None;
+        || (held && !was_held);
+    let click = output.clicked() && !held && !was_held && !open;
+    let mut select = click.then(|| shown.id.clone());
     let _ = egui::Popup::menu(response)
-        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .open_memory(if open {
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if click {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        })
         .show(|ui| {
             for tool in &slot.tools {
                 let text = match &tool.shortcut {

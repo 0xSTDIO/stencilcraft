@@ -11332,7 +11332,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_tool_group_can_open_by_click_right_click_or_hold() {
+    fn shape_tool_group_click_selects_and_right_click_or_hold_opens() {
         for (button, hold) in [
             (egui::PointerButton::Primary, false),
             (egui::PointerButton::Secondary, false),
@@ -11377,6 +11377,18 @@ mod tests {
             }
             frame_after(&ctx, &mut app, vec![press(at, false, button)], rail, 0.05);
             let out = frame(&ctx, &mut app, vec![], rail);
+            if button == egui::PointerButton::Primary && !hold {
+                assert_eq!(app.active_tool, ActiveTool::Rect);
+                let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+                assert!(
+                    !tree
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some("Star\tS")),
+                    "a short click must not show the group menu"
+                );
+                continue;
+            }
             let star = node_center(&out, "Star\tS");
             frame_after(
                 &ctx,
