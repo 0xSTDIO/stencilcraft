@@ -2051,38 +2051,83 @@ impl StencilApp {
                 let _ = job.reply.send(reply.to_string());
                 continue;
             }
-            // The session owns the engine while it handles one request, then hands
-            // it back: the document, undo history and counters all survive.
-            let engine = std::mem::take(&mut self.engine);
-            let mut session = stencilcraft_mcp::Session::with_engine(engine);
-            let reply = match session.handle_stdio_line(&job.line) {
-                Ok(Some(response)) => response,
-                Ok(None) => String::new(),
-                Err(e) => {
-                    self.status = format!("control: {e}");
-                    r#"{"id":null,"ok":false,"error":"internal control error"}"#.to_string()
-                }
-            };
-            self.engine = session.into_engine();
-            self.retain_valid_selection();
-            self.kerf_preview_cache = None;
-            if let Some((method, path)) = document_path_request(&job.line, &reply) {
-                // An agent opened or saved the visible document: the title, recent files and
-                // framing follow it as they do for File › Open and Save.
-                if method == "doc.open" {
-                    self.set_selection([]);
-                    self.view_initialized = false;
-                    self.last_board = None;
-                }
-                self.open_path = Some(path.clone());
-                self.saved_document = self.engine.doc.clone();
-                self.record_recent_file(path);
-            }
+            let reply = self.handle_control_document_request(&job.line);
             let _ = job.reply.send(reply);
         }
         if let Some(jobs) = self.control_jobs.as_ref() {
             jobs.publish(&self.engine.doc);
         }
+    }
+
+    /// Run a control document command on the same live document as the UI. New/Open stage
+    /// their result first so a failed request cannot replace the user's current tab.
+    fn handle_control_document_request(&mut self, line: &str) -> String {
+        let action = control_document_action(line);
+        let replaces = matches!(
+            action,
+            Some(ControlDocumentAction::New | ControlDocumentAction::Open(_))
+        );
+        let engine = if replaces {
+            stencilcraft_engine::Engine::new(stencilcraft_doc::Document {
+                kerf: self.engine.doc.kerf.clone(),
+                ..Default::default()
+            })
+        } else {
+            std::mem::take(&mut self.engine)
+        };
+        let mut session = stencilcraft_mcp::Session::with_engine(engine);
+        let reply = match session.handle_stdio_line(line) {
+            Ok(Some(response)) => response,
+            Ok(None) => String::new(),
+            Err(e) => {
+                self.status = format!("control: {e}");
+                r#"{"id":null,"ok":false,"error":"internal control error"}"#.to_string()
+            }
+        };
+        let engine = session.into_engine();
+        let succeeded = action.is_some() && control_reply_succeeded(&reply);
+        if replaces {
+            if !succeeded {
+                return reply;
+            }
+            if !self.tab_for_new_document() {
+                return control_document_error(line, &self.status);
+            }
+        }
+        self.engine = engine;
+        self.retain_valid_selection();
+        self.kerf_preview_cache = None;
+        if succeeded {
+            if replaces {
+                self.set_selection([]);
+                self.view_initialized = false;
+                self.last_board = None;
+            }
+            self.saved_document = self.engine.doc.clone();
+            self.new_doc.open = false;
+            match action {
+                Some(ControlDocumentAction::New) => {
+                    self.open_path = None;
+                }
+                Some(ControlDocumentAction::Open(path)) => {
+                    self.open_path = (std::path::Path::new(&path)
+                        .extension()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case(stencilcraft_doc::FORMAT_EXTENSION)
+                        }))
+                    .then(|| path.clone());
+                    self.record_recent_file(path);
+                }
+                Some(ControlDocumentAction::Save(path)) => {
+                    self.open_path = Some(path.clone());
+                    self.discard_own_snapshot();
+                    self.record_recent_file(path);
+                }
+                None => {}
+            }
+        }
+        reply
     }
 
     pub fn with_egui(mut self, cc: &eframe::CreationContext) -> Self {
@@ -8114,32 +8159,71 @@ fn screenshot_request(line: &str) -> Option<String> {
     Some(value.get("params")?.get("path")?.as_str()?.to_string())
 }
 
-/// The method and path of a `doc.open` or `doc.save` request (legacy envelope or the MCP
-/// `doc_open`/`doc_save` tools) that `reply` answered successfully.
-fn document_path_request(line: &str, reply: &str) -> Option<(&'static str, String)> {
+#[derive(Debug, PartialEq, Eq)]
+enum ControlDocumentAction {
+    New,
+    Open(String),
+    Save(String),
+}
+
+/// Document lifecycle requests, including the equivalent MCP tools and command wrapper.
+fn control_document_action(line: &str) -> Option<ControlDocumentAction> {
     let request: serde_json::Value = serde_json::from_str(line).ok()?;
-    let reply: serde_json::Value = serde_json::from_str(reply).ok()?;
+    if !window_control_request(&request) {
+        return None;
+    }
+    let params = request.get("params")?;
     let (method, params) = match request.get("method")?.as_str()? {
-        "doc.open" => ("doc.open", request.get("params")?),
-        "doc.save" => ("doc.save", request.get("params")?),
         "tools/call" => {
-            let params = request.get("params")?;
             let method = match params.get("name")?.as_str()? {
                 "doc_open" => "doc.open",
                 "doc_save" => "doc.save",
+                "command_execute" => "command.execute",
+                "document_new_from_template" => "document.new-from-template",
                 _ => return None,
             };
             (method, params.get("arguments")?)
         }
-        _ => return None,
+        method => (method, params),
     };
-    let failed = reply.get("ok") == Some(&serde_json::Value::Bool(false))
-        || reply.get("error").is_some()
-        || reply.pointer("/result/isError") == Some(&serde_json::Value::Bool(true));
-    if failed {
-        return None;
+    match method {
+        "doc.open" => Some(ControlDocumentAction::Open(
+            params.get("path")?.as_str()?.to_string(),
+        )),
+        "doc.save" => Some(ControlDocumentAction::Save(
+            params.get("path")?.as_str()?.to_string(),
+        )),
+        "document.new" | "document.new-from-template" => Some(ControlDocumentAction::New),
+        "command.execute"
+            if matches!(
+                params.get("command")?.as_str()?,
+                "document.new" | "document.new-from-template"
+            ) =>
+        {
+            Some(ControlDocumentAction::New)
+        }
+        _ => None,
     }
-    Some((method, params.get("path")?.as_str()?.to_string()))
+}
+
+fn control_reply_succeeded(reply: &str) -> bool {
+    let Ok(reply) = serde_json::from_str::<serde_json::Value>(reply) else {
+        return false;
+    };
+    reply.get("error").is_none()
+        && (reply.get("ok") == Some(&serde_json::Value::Bool(true))
+            || (reply.get("result").is_some()
+                && reply.pointer("/result/isError") == Some(&serde_json::Value::Bool(false))))
+}
+
+fn control_document_error(line: &str, message: &str) -> String {
+    let request = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
+    let id = request.get("id").cloned().unwrap_or_default();
+    if request.get("jsonrpc").is_some() {
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}}).to_string()
+    } else {
+        serde_json::json!({"id": id, "ok": false, "error": message}).to_string()
+    }
 }
 
 /// The request id and shape ids of an `app.select` control request
@@ -8417,28 +8501,113 @@ mod tests {
         assert!(view_request(r#"{"method":"app.select","params":{}}"#).is_none());
         let open = r#"{"id":1,"method":"doc.open","params":{"path":"a.stencilcraft"}}"#;
         assert_eq!(
-            document_path_request(open, r#"{"id":1,"ok":true,"result":{}}"#),
-            Some(("doc.open", "a.stencilcraft".to_string()))
-        );
-        assert_eq!(
-            document_path_request(open, r#"{"id":1,"ok":false,"error":"x"}"#),
-            None
+            control_document_action(open),
+            Some(ControlDocumentAction::Open("a.stencilcraft".to_string()))
         );
         let tool = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"doc_save","arguments":{"path":"b.stencilcraft"}}}"#;
         assert_eq!(
-            document_path_request(
-                tool,
-                r#"{"jsonrpc":"2.0","id":2,"result":{"isError":false}}"#
-            ),
-            Some(("doc.save", "b.stencilcraft".to_string()))
+            control_document_action(tool),
+            Some(ControlDocumentAction::Save("b.stencilcraft".to_string()))
         );
-        assert_eq!(
-            document_path_request(
-                tool,
-                r#"{"jsonrpc":"2.0","id":2,"result":{"isError":true}}"#
-            ),
-            None
-        );
+        assert!(control_reply_succeeded(r#"{"id":1,"ok":true,"result":{}}"#));
+        assert!(!control_reply_succeeded(
+            r#"{"id":1,"ok":false,"error":"x"}"#
+        ));
+        assert!(control_reply_succeeded(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"isError":false}}"#
+        ));
+        assert!(!control_reply_succeeded(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"isError":true}}"#
+        ));
+    }
+
+    #[test]
+    fn control_document_new_dismisses_dialog_without_discarding_existing_edits() {
+        let mut app = StencilApp::new(None);
+        app.open_new_document(0);
+        let invalid = r#"{"id":1,"method":"command.execute","params":{"command":"document.new","params":{"width_mm":0,"height_mm":80}}}"#;
+        assert!(!control_reply_succeeded(
+            &app.handle_control_document_request(invalid)
+        ));
+        assert!(app.new_doc.open);
+        assert_eq!(app.tabs.entries.len(), 1);
+        let new = r#"{"id":2,"method":"command.execute","params":{"command":"document.new","params":{"width_mm":100,"height_mm":80}}}"#;
+        assert!(control_reply_succeeded(
+            &app.handle_control_document_request(new)
+        ));
+        assert!(!app.new_doc.open);
+        assert_eq!(app.engine.doc.board.width_mm, 100.0);
+        assert_eq!(app.tabs.entries.len(), 1);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        let original = app.engine.doc.clone();
+        let first_tab = app.tabs.active;
+        app.open_new_document(0);
+        assert!(control_reply_succeeded(
+            &app.handle_control_document_request(new)
+        ));
+        assert!(!app.new_doc.open);
+        assert_eq!(app.tabs.entries.len(), 2);
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        app.switch_tab(first_tab);
+        assert_eq!(app.engine.doc, original);
+        assert!(app.is_modified());
+        assert!(app.engine.can_undo());
+    }
+
+    #[test]
+    fn control_document_save_and_open_dismiss_dialog_only_on_success() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-control-doc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("design.{}", stencilcraft_doc::FORMAT_EXTENSION));
+        let mut app = StencilApp::new(None);
+        app.open_new_document(0);
+        let save = serde_json::json!({"id": 1, "method": "doc.save", "params": {"path": path}})
+            .to_string();
+        assert!(control_reply_succeeded(
+            &app.handle_control_document_request(&save)
+        ));
+        assert!(!app.new_doc.open);
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        let edited = app.engine.doc.clone();
+        let original = app.tabs.active;
+        app.open_new_document(0);
+        let missing = serde_json::json!({"id": 2, "method": "doc.open", "params": {"path": dir.join("missing.stencilcraft")}}).to_string();
+        assert!(!control_reply_succeeded(
+            &app.handle_control_document_request(&missing)
+        ));
+        assert!(app.new_doc.open);
+        assert_eq!(app.engine.doc, edited);
+        assert_eq!(app.tabs.entries.len(), 1);
+        let open = serde_json::json!({"id": 3, "method": "doc.open", "params": {"path": path}})
+            .to_string();
+        assert!(control_reply_succeeded(
+            &app.handle_control_document_request(&open)
+        ));
+        assert!(!app.new_doc.open);
+        assert_eq!(app.tabs.entries.len(), 2);
+        assert_eq!(app.open_path.as_deref(), path.to_str());
+        app.switch_tab(original);
+        assert_eq!(app.engine.doc, edited);
+        assert!(app.is_modified());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
