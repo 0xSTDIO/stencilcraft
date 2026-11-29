@@ -626,13 +626,11 @@ fn paint_mat(painter: &egui::Painter, view: &View, backdrop: &MatBackdrop, palet
     );
     // The arrow marks the edge fed into the machine. It lives in the top rim,
     // outside the document, and scales with the mat as the canvas is zoomed.
-    let (head, stem) = mat_feed_arrow(view, backdrop);
-    painter.add(egui::Shape::convex_polygon(
-        head.to_vec(),
+    painter.add(egui::Shape::mesh(mat_feed_arrow(
+        view,
+        backdrop,
         palette.ruler,
-        egui::Stroke::NONE,
-    ));
-    painter.rect_filled(stem, 0.0, palette.ruler);
+    )));
 
     let seg = |x0: f64, y0: f64, x1: f64, y1: f64, color| {
         painter.line_segment(
@@ -702,17 +700,29 @@ fn paint_mat(painter: &egui::Painter, view: &View, backdrop: &MatBackdrop, palet
 const MAT_RIM_SIDE_MM: f64 = 5.0;
 const MAT_RIM_TOP_MM: f64 = 10.0;
 
-fn mat_feed_arrow(view: &View, backdrop: &MatBackdrop) -> ([egui::Pos2; 3], egui::Rect) {
+/// A single indexed mesh for the arrow: head and stem share the join vertices, so
+/// independently antialiased edges cannot reveal the mat at fractional zoom.
+fn mat_feed_arrow(view: &View, backdrop: &MatBackdrop, color: egui::Color32) -> egui::Mesh {
     let center = backdrop.width_mm / 2.0;
-    let point = |x, y| view.world_to_screen(stencilcraft_geom::Point::new(x, y));
-    (
-        [
-            point(center, -8.0),
-            point(center + 3.0, -4.5),
-            point(center - 3.0, -4.5),
-        ],
-        egui::Rect::from_two_pos(point(center - 1.8, -4.5), point(center + 1.8, -2.5)),
-    )
+    let mut mesh = egui::Mesh::default();
+    for (dx, y) in [
+        (0.0, -8.0),
+        (3.0, -4.5),
+        (1.8, -4.5),
+        (1.8, -2.5),
+        (-1.8, -2.5),
+        (-1.8, -4.5),
+        (-3.0, -4.5),
+    ] {
+        mesh.colored_vertex(
+            view.world_to_screen(stencilcraft_geom::Point::new(center + dx, y)),
+            color,
+        );
+    }
+    // Split the head at the stem corners, then reuse the same edge for the stem.
+    mesh.indices
+        .extend([0, 1, 2, 0, 2, 5, 0, 5, 6, 2, 3, 4, 2, 4, 5]);
+    mesh
 }
 
 /// Ruler tick length and colour: inch marks are bold, half-inch marks faint.
@@ -2269,12 +2279,43 @@ mod tests {
         };
         let frame = view.mat_frame_rect_screen(&backdrop);
         let mat = view.mat_rect_screen(&backdrop);
-        let (head, stem) = mat_feed_arrow(&view, &backdrop);
-        assert!(head.iter().all(|point| frame.contains(*point)));
-        assert!(frame.contains_rect(stem));
-        assert!(head[0].y < head[1].y);
-        assert!(stem.bottom() < mat.top());
-        assert!((head[0].x - mat.center().x).abs() < 0.01);
+        let mesh = mat_feed_arrow(&view, &backdrop, egui::Color32::WHITE);
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|vertex| frame.contains(vertex.pos))
+        );
+        assert!(mesh.vertices[0].pos.y < mesh.vertices[1].pos.y);
+        assert!(mesh.vertices.iter().all(|vertex| vertex.pos.y < mat.top()));
+        assert!((mesh.vertices[0].pos.x - mat.center().x).abs() < 0.01);
+    }
+
+    #[test]
+    fn feed_arrow_has_a_shared_interior_edge_at_fractional_zoom() {
+        let backdrop = MatBackdrop {
+            width_mm: 300.0,
+            height_mm: 200.0,
+            label: String::new(),
+        };
+        for zoom in [0.19, 0.73, 1.25, 3.6, 19.37] {
+            let view = View {
+                zoom,
+                pan_mm: egui::vec2(0.37, 0.71),
+                ..View::default()
+            };
+            let mesh = mat_feed_arrow(&view, &backdrop, egui::Color32::WHITE);
+            let shared = mesh
+                .indices
+                .chunks_exact(3)
+                .filter(|tri| tri.contains(&2) && tri.contains(&5))
+                .count();
+            assert_eq!(
+                shared, 2,
+                "head and stem must share an interior edge at zoom {zoom}"
+            );
+            assert!(mesh.vertices[2].pos.x > mesh.vertices[5].pos.x);
+            assert_eq!(mesh.vertices[2].pos.y, mesh.vertices[5].pos.y);
+        }
     }
 
     #[test]
