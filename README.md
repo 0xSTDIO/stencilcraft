@@ -40,12 +40,18 @@
 </p>
 
 <p align="center">
-  <a href="https://getartcraft.com/apps/stencilcraft"><b>StencilCraft on getartcraft.com</b></a> ·
+  <a href="#quick-start"><b>Try StencilCraft</b></a> ·
   <a href="https://getartcraft.com/">ArtCraft</a> ·
   <a href="https://getartcraft.com/apps">All Crafting Apps</a>
 </p>
 
-<br>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stencilcraft-botanical-stencil-dark.png">
+    <img src="docs/images/stencilcraft-botanical-stencil-light.png" alt="StencilCraft desktop editor showing a botanical stencil design, rulers, layers and properties" width="100%">
+  </picture>
+  <br><sub>StencilCraft running natively on Linux, showing the same original design in light and dark themes.</sub>
+</p>
 
 > [!NOTE]
 > `stencilcraft-cli cut` without `--device` is a **dry run**: it prints the exact
@@ -64,7 +70,7 @@
 
 ## Made in StencilCraft
 
-Every image below is rendered by StencilCraft's own SVG exporter (`stencilcraft-cli run` and
+The artwork previews below are rendered by StencilCraft's own SVG exporter (`stencilcraft-cli run` and
 `tile-preview`) from the [`examples/`](examples) documents it names.
 
 <table>
@@ -107,8 +113,7 @@ Every image below is rendered by StencilCraft's own SVG exporter (`stencilcraft-
   Fallible operations return `Result`; errors become calm messages, never aborts. The
   document reader is corpus-tested against thousands of malformed inputs.
 - **Documented format.** The native document is plain JSON with the extension
-  `.stencilcraft`; the header names `"format": "stencilcraft"` with a version, so files
-  read years later. SVG, DXF R14 and Grbl-style G-code export.
+  `.stencilcraft`; the current shared document format is version 2. SVG, DXF R14 and Grbl-style G-code export.
 - **Agent-native.** The CLI doubles as a JSON-lines control channel and MCP server, so
   agents can load, edit, kerf-apply, tile, export and *dry-run cut* files the way a person
   does — or drive the window that is already open.
@@ -118,70 +123,22 @@ Every image below is rendered by StencilCraft's own SVG exporter (`stencilcraft-
 
 ## Quick start
 
+StencilCraft is currently available to build from source. There are no public installers yet.
+Install [Git](https://git-scm.com/) and [Rust 1.95 or newer](https://rustup.rs/).
+Linux requires system build dependencies; see the [platform-specific build guide](docs/development.md).
+
 ```sh
-git clone https://github.com/storytold/stencilcraft
+git clone https://github.com/storytold/stencilcraft.git
 cd stencilcraft
-cargo run --release -p stencilcraft                      # desktop app (Design → Make)
-cargo run --release -p stencilcraft-cli -- import-svg --in artwork.svg --out artwork.stencilcraft # SVGZ also accepted
-cargo run --release -p stencilcraft-cli -- run --in examples/starter.stencilcraft --export out.svg
-cargo run --release -p stencilcraft-cli -- run --in examples/stencil-frame.stencilcraft --export out.svg   # kerf applied (0.2 mm)
-cargo run --release -p stencilcraft-cli -- run --in examples/poster.stencilcraft \
-                                        --tile-sheet 400x600 --overlap 10 --export out     # tiling
-cargo run --release -p stencilcraft-cli -- tile-preview --in examples/poster.stencilcraft \
-                                        --sheet 300x300 --overlap 10 --marks --out preview.svg
-cargo run --release -p stencilcraft-cli -- run --in examples/starter.stencilcraft \
-  --command '{"command":"shapes.rotate-copies","params":{"ids":[1],"count":6}}' --export out.svg
-cargo run --release -p stencilcraft-cli -- cut --in examples/starter.stencilcraft          # machine dry-run transcript
-cargo run --release -p stencilcraft-cli -- cut --in examples/starter.stencilcraft --device /dev/ttyUSB0  # real cut
-cargo xtask ci                                            # fmt, clippy, tests, layering
+cargo run --release --locked -p stencilcraft
 ```
 
-Import a raster silhouette as closed cut contours, then export a printable artwork
-sheet with registration marks for a manual alignment workflow:
+The first build downloads and compiles dependencies. Open a new document or try a bundled
+[example](examples/): `starter.stencilcraft`, `stencil-frame.stencilcraft` or `poster.stencilcraft`.
 
-```sh
-cargo run --release -p stencilcraft-cli -- trace-image --in logo.png --out logo.stencilcraft --threshold 128
-cargo run --release -p stencilcraft-cli -- print-cut --in logo.stencilcraft --out logo-print-cut.svg
-```
-
-The trace path supports bounded PNG/JPEG inputs; its default physical scale is 96 dpi.
-The newer `import` and `trace` commands also read DXF, PDF, EPS/AI and BMP/GIF/TIFF/WebP,
-and `trace` takes threshold, despeckle, filter, colour-range and mode options
-(`stencilcraft-cli trace --help`); `run --export out.pdf|out.png --dpi 600` adds PDF and
-raster exports.
-Print & Cut export requires printing at actual size. Optical-sensor reading and automatic
-machine alignment are not implemented yet; see [the alignment limitations](docs/print-cut.md).
-
-Use the desktop app with a control channel in a second terminal. Requests sent to
-`127.0.0.1:7979` act on the document that is open in the window, and can be undone there:
-
-```sh
-cargo run -p stencilcraft -- --control 7979 examples/starter.stencilcraft
-printf '%s\n' '{"id":1,"method":"doc.summary","params":{}}' | nc 127.0.0.1 7979
-```
-
-`examples/` ships starter documents: `starter.stencilcraft` (the CLI round trip),
-`stencil-frame.stencilcraft` (a true counter for kerf) and `poster.stencilcraft`
-(an oversized board for tiling). Protocol and design notes live in [`docs/`](docs):
-`machine.md` (the Graphtec command stream), `ui-design.md` (Silhouette/Cricut structure
-on our skin), `reference-apps.md` (the reference-app feature inventory and the clean-room
-posture), `menu-map.md` (the Silhouette-familiar menu bar), `print-cut.md`,
-`architecture.md`, `mcp.md`, `gaps.md`, `development.md`.
-
-### Use it from Claude Code and other agents
-
-Register the MCP server with Claude Code:
-
-```sh
-claude mcp add stencilcraft -- /path/to/stencilcraft-cli mcp
-```
-
-To drive the window that is already open, start the app with `--control 7979` and point
-the same server at it; every tool then runs against the document on screen
-(`mcp --control 7979`). The window also answers `app.screenshot`, `app.select` and
-`app.view` (kerf preview and theme), which is how the screenshots above were taken.
-
-The full method list and the equivalent MCP tools are in [`docs/mcp.md`](docs/mcp.md).
+For headless operation, file exports and editor automation, see the
+[CLI and MCP documentation](docs/mcp.md). The [development guide](docs/development.md)
+covers build dependencies, tests and other developer commands.
 
 ## Status
 
@@ -225,15 +182,13 @@ Every bundled asset is listed with its author, source and licence in [`ASSETS.md
 
 ## Downloads
 
-There are no published releases yet. Until there are, StencilCraft builds from source with
-`cargo run --release -p stencilcraft` (desktop) or `cargo build --release -p stencilcraft-cli`
-(headless).
+There are no published releases yet. Until then, [build from source](#quick-start).
 
 The release pipeline is in place: a push to the `release` branch builds signed installers
 for Windows (x64, arm64, x86 `.msi` and portable `.zip`), macOS (universal `.dmg`, signed
 and notarized), Linux (AppImage, Flatpak, `.deb`, `.rpm`, Arch package and tarball for
 x86_64, aarch64 and riscv64) and FreeBSD, and drafts the GitHub Release. Once one is
-published, the [latest release](https://github.com/storytold/stencilcraft/releases/latest)
+published, the [GitHub Releases page](https://github.com/storytold/stencilcraft/releases)
 will list every file with a `SHA256SUMS.txt`. The web build follows (M5).
 
 ## Star history
