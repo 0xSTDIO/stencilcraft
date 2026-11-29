@@ -84,6 +84,39 @@ impl StencilApp {
         };
     }
 
+    /// Save the current artwork as another file without changing the open tab, save point,
+    /// history, recent documents or recovery state. An already-open document must be saved
+    /// through its own tab instead.
+    pub fn save_copy_to(&self, path: &str) -> Result<(), String> {
+        if self.tab_with_path(path).is_some() {
+            return Err("Choose a different file; this document is already open".to_owned());
+        }
+        stencilcraft_doc::save_to(&self.engine.doc, path).map_err(|e| e.to_string())
+    }
+
+    pub fn save_copy_dialog(&mut self) {
+        let suggested_name = format!(
+            "{} copy.{}",
+            self.doc_title,
+            stencilcraft_doc::FORMAT_EXTENSION
+        );
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("StencilCraft", &[stencilcraft_doc::FORMAT_EXTENSION])
+            .set_file_name(suggested_name)
+            .save_file()
+        else {
+            return;
+        };
+        let Some(path) = path.to_str() else {
+            self.status = "File name is not valid Unicode".to_owned();
+            return;
+        };
+        self.status = match self.save_copy_to(path) {
+            Ok(()) => format!("saved a copy to {path}"),
+            Err(error) => error,
+        };
+    }
+
     /// A copy of the document holding only the selected shapes (groups and pages kept).
     pub fn selection_document(&self) -> Option<stencilcraft_doc::Document> {
         if self.selected_shapes.is_empty() {
@@ -125,6 +158,49 @@ impl StencilApp {
 mod tests {
     use super::*;
     use stencilcraft_engine::Command;
+
+    #[test]
+    fn save_copy_keeps_original_save_point_and_undo_history() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-save-copy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let original = dir
+            .join("original.stencilcraft")
+            .to_string_lossy()
+            .into_owned();
+        let copy = dir.join("copy.stencilcraft").to_string_lossy().into_owned();
+        let mut app = StencilApp::new(None);
+        let saved = app.engine.doc.clone();
+        stencilcraft_doc::save_to(&saved, &original).unwrap();
+        app.open_path = Some(original.clone());
+        app.saved_document = saved.clone();
+        let recents = app.recent_files.clone();
+        app.run_command(Command::ShapeAddRect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        });
+        let edited = app.engine.doc.clone();
+        assert!(app.is_modified() && app.engine.can_undo());
+        app.save_copy_to(&copy).unwrap();
+        assert_eq!(stencilcraft_doc::load_from(&copy).unwrap(), edited);
+        assert_eq!(stencilcraft_doc::load_from(&original).unwrap(), saved);
+        assert_eq!(app.open_path.as_deref(), Some(original.as_str()));
+        assert_eq!(app.recent_files, recents);
+        assert!(app.is_modified() && app.engine.can_undo());
+        assert!(app.save_copy_to(&original).is_err());
+        assert_eq!(stencilcraft_doc::load_from(&original).unwrap(), saved);
+        assert!(app.engine.undo());
+        assert!(!app.is_modified());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn exports_and_selection_copy() {

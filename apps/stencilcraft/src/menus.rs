@@ -322,7 +322,7 @@ fn file(app: &StencilApp) -> Vec<MenuEntry<A>> {
         item("Save As…", A::SaveAsDoc)
             .shortcut(kbd(cmd_shift(), Key::S))
             .into(),
-        todo("Save a Copy…"),
+        item("Save a Copy…", A::SaveCopyDoc).into(),
         todo("Save as Template…"),
         item("Save as PDF…", A::Export(crate::file_menu::ExportKind::Pdf)).into(),
         todo("Revert"),

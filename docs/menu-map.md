@@ -47,6 +47,7 @@ Send and Close Tab. Saving to the vendor library and cloud is replaced by local 
 | Place Image (printable raster) | Ctrl+Shift+Alt+P (*ours*; AI's Ctrl+Shift+P is Show Print Border here) | AI (Place) | missing | *proposed `image.place`* |
 | Save | Ctrl+S | SS | have | app: `stencilcraft-doc` write |
 | Save As… | Ctrl+Shift+S | SS | have | app |
+| Save a Copy… | — | VC | have | app: save current artwork without changing its open file or save point |
 | Save Selection As… | — | SS | missing | app: write selected shapes |
 | Export › SVG, Print & Cut SVG, DXF, G-code, Tiled SVG | — | ours/SS Business | have | app: `stencilcraft-svg/dxf/gcode/tiling` |
 | Export › PDF, PNG, JPEG | — | SS Business | missing | app: new exporters |
