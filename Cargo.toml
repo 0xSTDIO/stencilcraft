@@ -109,7 +109,8 @@ debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# Give LLVM room to compile in parallel without dropping ThinLTO.
+codegen-units = 4
 
 # craft-ui uses the suite's egui and winit forks for shared IME and docking support.
 [patch.crates-io]
