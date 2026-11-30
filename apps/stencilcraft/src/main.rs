@@ -27,12 +27,12 @@ use craft_ui::list::{List, ListRow, RowInk, ToggleCell};
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
+use craft_ui::rails::{LastUsed, RailTool, ToolSlot};
 use craft_ui::sections::{FooterAction, FooterBar, Panel, Section};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
 use panels::LocaleNumbers;
 use std::sync::Arc;
-use tool_rail::{LastUsed, RailTool, ToolSlot};
 
 use craft_behavior::EditEvent;
 use craft_behavior::dock::SplitSize;
@@ -661,7 +661,17 @@ pub fn drag_box(
 }
 
 /// Interactive canvas tools in the left `ToolRail`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    craft_ui::contract::MemoProps,
+    craft_ui::contract::PlainData,
+)]
 pub enum ActiveTool {
     #[default]
     Select,
@@ -837,71 +847,82 @@ impl ActiveTool {
     }
 }
 
+/// The app's tool groups and command metadata, independent of the rail widget.
+type ToolSpec = (ActiveTool, &'static str, Option<&'static str>);
+
+pub(crate) const TOOL_GROUPS: &[(u32, &[ToolSpec])] = &[
+    (
+        0,
+        &[
+            (ActiveTool::Select, "Select", Some("V")),
+            (ActiveTool::DirectSelect, "Direct Select (Nodes)", Some("A")),
+            (ActiveTool::ConvertPoint, "Convert Anchor Point", Some("X")),
+        ],
+    ),
+    (
+        1,
+        &[
+            (ActiveTool::BoxSelect, "Box Select", Some("M")),
+            (ActiveTool::LassoSelect, "Lasso Select", Some("L")),
+        ],
+    ),
+    (
+        2,
+        &[
+            (ActiveTool::Pen, "Pen (Draw Path)", Some("P")),
+            (ActiveTool::Line, "Line", Some("\\")),
+            (ActiveTool::Polyline, "Polyline", None),
+            (ActiveTool::Curve, "Curve", None),
+            (ActiveTool::Arc, "Arc", None),
+        ],
+    ),
+    (
+        3,
+        &[
+            (ActiveTool::Rect, "Rectangle", Some("R")),
+            (ActiveTool::RoundedRect, "Rounded Rectangle", Some("U")),
+            (ActiveTool::Ellipse, "Ellipse", Some("O")),
+            (ActiveTool::Polygon, "Polygon", Some("G")),
+            (ActiveTool::Star, "Star", Some("S")),
+        ],
+    ),
+    (
+        7,
+        &[
+            (ActiveTool::Freehand, "Freehand", Some("N")),
+            (ActiveTool::SmoothFreehand, "Smooth Freehand", None),
+        ],
+    ),
+    (8, &[(ActiveTool::Eraser, "Eraser", Some("E"))]),
+    (9, &[(ActiveTool::Knife, "Knife", Some("K"))]),
+    (4, &[(ActiveTool::Text, "Text Lettering", Some("T"))]),
+    (
+        5,
+        &[(ActiveTool::TraceImage, "Trace Image Silhouette", Some("I"))],
+    ),
+    (
+        6,
+        &[
+            (ActiveTool::Hand, "Hand (Pan)", Some("H")),
+            (ActiveTool::Zoom, "Zoom", Some("Z")),
+        ],
+    ),
+    (10, &[(ActiveTool::Measure, "Measure", None)]),
+];
+
 fn build_tool_slots() -> Vec<ToolSlot<ActiveTool>> {
-    // Each tool's rail icon is its `ActiveTool::icon`, as before.
-    let tool = |t: ActiveTool, label: &str| RailTool::new(t, t.icon(), i18n::t(label));
-    vec![
-        ToolSlot::new(
-            0,
-            vec![
-                tool(ActiveTool::Select, "Select").shortcut("V"),
-                tool(ActiveTool::DirectSelect, "Direct Select (Nodes)").shortcut("A"),
-                tool(ActiveTool::ConvertPoint, "Convert Anchor Point").shortcut("X"),
-            ],
-        ),
-        ToolSlot::new(
-            1,
-            vec![
-                tool(ActiveTool::BoxSelect, "Box Select").shortcut("M"),
-                tool(ActiveTool::LassoSelect, "Lasso Select").shortcut("L"),
-            ],
-        ),
-        ToolSlot::new(
-            2,
-            vec![
-                tool(ActiveTool::Pen, "Pen (Draw Path)").shortcut("P"),
-                tool(ActiveTool::Line, "Line").shortcut("\\"),
-                tool(ActiveTool::Polyline, "Polyline"),
-                tool(ActiveTool::Curve, "Curve"),
-                tool(ActiveTool::Arc, "Arc"),
-            ],
-        ),
-        ToolSlot::new(
-            3,
-            vec![
-                tool(ActiveTool::Rect, "Rectangle").shortcut("R"),
-                tool(ActiveTool::RoundedRect, "Rounded Rectangle").shortcut("U"),
-                tool(ActiveTool::Ellipse, "Ellipse").shortcut("O"),
-                tool(ActiveTool::Polygon, "Polygon").shortcut("G"),
-                tool(ActiveTool::Star, "Star").shortcut("S"),
-            ],
-        ),
-        ToolSlot::new(
-            7,
-            vec![
-                tool(ActiveTool::Freehand, "Freehand").shortcut("N"),
-                tool(ActiveTool::SmoothFreehand, "Smooth Freehand"),
-            ],
-        ),
-        ToolSlot::new(8, vec![tool(ActiveTool::Eraser, "Eraser").shortcut("E")]),
-        ToolSlot::new(9, vec![tool(ActiveTool::Knife, "Knife").shortcut("K")]),
-        ToolSlot::new(
-            4,
-            vec![tool(ActiveTool::Text, "Text Lettering").shortcut("T")],
-        ),
-        ToolSlot::new(
-            5,
-            vec![tool(ActiveTool::TraceImage, "Trace Image Silhouette").shortcut("I")],
-        ),
-        ToolSlot::new(
-            6,
-            vec![
-                tool(ActiveTool::Hand, "Hand (Pan)").shortcut("H"),
-                tool(ActiveTool::Zoom, "Zoom").shortcut("Z"),
-            ],
-        ),
-        ToolSlot::new(10, vec![tool(ActiveTool::Measure, "Measure")]),
-    ]
+    TOOL_GROUPS
+        .iter()
+        .map(|(slot, tools)| {
+            ToolSlot::new(
+                *slot,
+                tools
+                    .iter()
+                    .map(|(tool, _, _)| RailTool::new(*tool, tool.command_id()))
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// Menu items in the integrated window title bar.
@@ -1713,7 +1734,8 @@ pub struct StencilApp {
     pub last_drag_delta: egui::Vec2,
     pub send: SendTab,
     pub active_tool: ActiveTool,
-    pub rail_last_used: LastUsed<ActiveTool>,
+    pub rail_last_used: Tracked<LastUsed<ActiveTool>>,
+    rail_slots: Tracked<Vec<ToolSlot<ActiveTool>>>,
     pub path_selection: PathSelection,
     pub bezier_gesture_base: Option<(u64, Vec<EditSubpath>)>,
     pub bezier_live_path: Option<(u64, stencilcraft_geom::BezPath)>,
@@ -2043,7 +2065,8 @@ impl StencilApp {
             last_drag_delta: egui::Vec2::ZERO,
             send: SendTab::default(),
             active_tool: ActiveTool::Select,
-            rail_last_used: LastUsed::default(),
+            rail_last_used: Tracked::new(LastUsed::default()),
+            rail_slots: Tracked::new(build_tool_slots()),
             path_selection: PathSelection::default(),
             bezier_gesture_base: None,
             bezier_live_path: None,
@@ -8411,20 +8434,15 @@ impl eframe::App for StencilApp {
         self.options_bar(ui);
         self.status_bar(ui);
 
-        let slots = build_tool_slots();
-        let rail_out = tool_rail::show(
+        // The shared rail fires its registered tool commands; the normal raw-input hook
+        // applies them on the next pass, just as it does commands from other surfaces.
+        if tool_rail::show(
             ui,
-            "stencilcraft-tool-rail",
             usize::from(self.prefs.rail_columns),
-            &i18n::t("Toggle tool rail columns"),
-            &slots,
+            &self.rail_slots,
             &self.active_tool,
             &mut self.rail_last_used,
-        );
-        if let Some(tool) = rail_out.select {
-            self.active_tool = tool;
-        }
-        if rail_out.toggle_columns {
+        ) {
             self.prefs.rail_columns = if self.prefs.rail_columns == 1 { 2 } else { 1 };
             self.save_prefs();
         }
@@ -12079,7 +12097,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_tool_group_click_selects_and_right_click_or_hold_opens() {
+    fn native_tool_group_click_selects_and_right_click_or_hold_opens() {
         for (button, hold) in [
             (egui::PointerButton::Primary, false),
             (egui::PointerButton::Secondary, false),
@@ -12090,21 +12108,21 @@ mod tests {
             crate::framework::install_headless(&ctx).unwrap();
             let mut app = StencilApp::new(None);
             let rail: fn(&mut StencilApp, &mut egui::Ui) = |app, ui| {
-                let out = tool_rail::show(
+                app.handle_keyboard_shortcuts(ui.ctx());
+                let _ = tool_rail::show(
                     ui,
-                    "test-rail",
                     1,
-                    "Columns",
-                    &build_tool_slots(),
+                    &app.rail_slots,
                     &app.active_tool,
                     &mut app.rail_last_used,
                 );
-                if let Some(tool) = out.select {
-                    app.active_tool = tool;
-                }
             };
-            frame(&ctx, &mut app, vec![], rail);
-            let out = frame(&ctx, &mut app, vec![], rail);
+            let pass = |app: &mut StencilApp, events, step| {
+                eframe::App::raw_input_hook(app, &ctx, &mut egui::RawInput::default());
+                frame_after(&ctx, app, events, rail, step)
+            };
+            pass(&mut app, vec![], 0.05);
+            let out = pass(&mut app, vec![], 0.05);
             let at = node_center(&out, "Rectangle");
             let press = |pos, pressed, button| egui::Event::PointerButton {
                 pos,
@@ -12112,18 +12130,17 @@ mod tests {
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             };
-            frame_after(
-                &ctx,
+            pass(
                 &mut app,
                 vec![egui::Event::PointerMoved(at), press(at, true, button)],
-                rail,
                 0.05,
             );
             if hold {
-                frame_after(&ctx, &mut app, vec![], rail, 0.5);
+                pass(&mut app, vec![], 0.7);
+                pass(&mut app, vec![], 0.05);
             }
-            frame_after(&ctx, &mut app, vec![press(at, false, button)], rail, 0.05);
-            let out = frame(&ctx, &mut app, vec![], rail);
+            pass(&mut app, vec![press(at, false, button)], 0.05);
+            let out = pass(&mut app, vec![], 0.05);
             if button == egui::PointerButton::Primary && !hold {
                 assert_eq!(app.active_tool, ActiveTool::Rect);
                 let tree = out.platform_output.accesskit_update.as_ref().unwrap();
@@ -12131,30 +12148,49 @@ mod tests {
                     !tree
                         .nodes
                         .iter()
-                        .any(|(_, node)| node.label() == Some("Star\tS")),
+                        .any(|(_, node)| node.label() == Some("Star")),
                     "a short click must not show the group menu"
                 );
                 continue;
             }
-            let star = node_center(&out, "Star\tS");
-            frame_after(
-                &ctx,
+            if hold {
+                // The suite's standard hold selects the shown tool and exposes alternatives.
+                assert_eq!(app.active_tool, ActiveTool::Rect);
+            } else {
+                assert_eq!(
+                    app.active_tool,
+                    ActiveTool::Select,
+                    "right-click only opens the group"
+                );
+            }
+            let star = node_center(&out, "Star");
+            pass(
                 &mut app,
                 vec![
                     egui::Event::PointerMoved(star),
                     press(star, true, egui::PointerButton::Primary),
                 ],
-                rail,
                 0.05,
             );
-            frame_after(
-                &ctx,
+            pass(
                 &mut app,
                 vec![press(star, false, egui::PointerButton::Primary)],
-                rail,
                 0.05,
             );
+            pass(&mut app, vec![], 0.05);
             assert_eq!(app.active_tool, ActiveTool::Star);
+            pass(
+                &mut app,
+                vec![key(egui::Key::V, egui::Modifiers::NONE)],
+                0.05,
+            );
+            assert_eq!(
+                app.active_tool,
+                ActiveTool::Select,
+                "the legacy V shortcut still selects the pointer"
+            );
+            let out = pass(&mut app, vec![], 0.05);
+            let _ = node_center(&out, "Star"); // The shape slot still shows its last-used tool.
         }
     }
 
