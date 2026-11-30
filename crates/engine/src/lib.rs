@@ -155,6 +155,9 @@ pub enum Command {
     /// Add imported vector paths together as one undoable document edit.
     #[serde(rename = "shape.add-paths")]
     ShapeAddPaths { shapes: Vec<(BezPath, CutStyle)> },
+    /// Merge imported vector artwork, preserving groups and explicit visual colours.
+    #[serde(rename = "shape.import-artwork")]
+    ShapeImportArtwork { source: Box<Document> },
     /// Apply a curve-preserving Pathfinder operation to two filled shapes.
     #[serde(rename = "shape.boolean")]
     ShapeBoolean {
@@ -945,6 +948,7 @@ impl Engine {
             Command::DocumentNew { .. }
                 | Command::DocumentSetBoard { .. }
                 | Command::ShapeSetPath { .. }
+                | Command::ShapeImportArtwork { .. }
                 | Command::ShapesSetStyle { .. }
                 | Command::LayerSetVisible { .. }
                 | Command::LayerRemove { .. }
@@ -1354,6 +1358,7 @@ impl Engine {
                 let ids = self.vector_add_paths(shapes, "shape.add-paths")?;
                 Ok(Effect::ShapesAdded { ids })
             }
+            Command::ShapeImportArtwork { source } => self.import_artwork(*source),
             Command::ShapeBoolean { a, b, operation } => {
                 if !matches!(
                     operation,
@@ -3264,6 +3269,76 @@ impl Engine {
         Ok(())
     }
 
+    fn import_artwork(&mut self, source: Document) -> Result<Effect, EngineError> {
+        use stencilcraft_doc::{Group, GroupChild};
+        const NAME: &str = "shape.import-artwork";
+        source.validate().map_err(invalid(NAME))?;
+        if source.shapes.is_empty() {
+            return Err(EngineError::Invalid(format!("{NAME}: no vector artwork")));
+        }
+        let next_group = self
+            .doc
+            .groups
+            .iter()
+            .map(|g| g.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| EngineError::Invalid(format!("{NAME}: group ids exhausted")))?;
+        let group_ids: BTreeMap<u64, u64> = source
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| {
+                next_group
+                    .checked_add(index as u64)
+                    .map(|id| (group.id, id))
+                    .ok_or_else(|| EngineError::Invalid(format!("{NAME}: group ids exhausted")))
+            })
+            .collect::<Result<_, _>>()?;
+        let paths: Vec<_> = source
+            .shapes
+            .iter()
+            .map(|shape| {
+                (
+                    shape.path.clone(),
+                    document::style_of_shape(&source, shape.id),
+                )
+            })
+            .collect();
+        let ids = self.vector_add_paths(paths, NAME)?;
+        let shape_ids: BTreeMap<u64, u64> = source
+            .shapes
+            .iter()
+            .zip(&ids)
+            .map(|(shape, &id)| (shape.id, id))
+            .collect();
+        for (shape, &id) in source.shapes.iter().zip(&ids) {
+            if let Some(copy) = self.doc.get_shape_mut(id) {
+                // Preserve artwork paint, not arbitrary source device settings.
+                copy.production.line_color = shape.production.line_color.clone();
+                copy.production.fill_color = shape.production.fill_color.clone();
+            }
+        }
+        for group in source.groups {
+            let children = group
+                .children
+                .into_iter()
+                .filter_map(|child| match child {
+                    GroupChild::Shape(id) => shape_ids.get(&id).copied().map(GroupChild::Shape),
+                    GroupChild::Group(id) => group_ids.get(&id).copied().map(GroupChild::Group),
+                })
+                .collect();
+            self.doc.groups.push(Group {
+                id: group_ids[&group.id],
+                name: group.name,
+                children,
+            });
+        }
+        self.doc.validate().map_err(invalid(NAME))?;
+        Ok(Effect::ShapesAdded { ids })
+    }
+
     fn vector_add_paths(
         &mut self,
         shapes: Vec<(BezPath, CutStyle)>,
@@ -4740,6 +4815,84 @@ mod tests {
                 .is_err()
         );
         assert_eq!(disjoint.doc.shape_count(), 2);
+    }
+
+    #[test]
+    fn imported_artwork_remaps_nested_groups_and_visual_colours_atomically() {
+        use stencilcraft_doc::{Group, GroupChild};
+        let mut engine = Engine::default();
+        engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            })
+            .unwrap();
+        engine.doc.groups.push(Group {
+            id: 1,
+            name: "Existing".into(),
+            children: vec![GroupChild::Shape(1)],
+        });
+        let before = engine.doc.clone();
+        let svg = r##"<svg width="50mm" height="40mm" viewBox="0 0 50 40">
+            <g id="outer"><g id="inner" stroke="#aa00cc">
+                <rect x="5" y="4" width="12" height="10"/>
+                <rect x="25" y="14" width="7" height="8"/>
+            </g></g>
+        </svg>"##;
+        let source = stencilcraft_svg::import_with_warnings_policy(
+            svg,
+            "decor.svg",
+            &stencilcraft_svg::ImportPolicy {
+                legacy_style_operations: true,
+            },
+        )
+        .unwrap()
+        .document;
+        let Effect::ShapesAdded { ids } = engine
+            .run(Command::ShapeImportArtwork {
+                source: Box::new(source),
+            })
+            .unwrap()
+        else {
+            panic!("expected imported shapes")
+        };
+        assert_eq!(ids, vec![2, 3]);
+        assert_eq!(engine.doc.board, before.board);
+        let outer = engine
+            .doc
+            .groups
+            .iter()
+            .find(|g| g.name == "outer")
+            .unwrap();
+        let inner = engine
+            .doc
+            .groups
+            .iter()
+            .find(|g| g.name == "inner")
+            .unwrap();
+        assert_ne!(outer.id, 1);
+        assert_eq!(outer.children, vec![GroupChild::Group(inner.id)]);
+        assert_eq!(
+            inner.children,
+            vec![GroupChild::Shape(2), GroupChild::Shape(3)]
+        );
+        for id in ids {
+            assert_eq!(
+                engine
+                    .doc
+                    .get_shape(id)
+                    .unwrap()
+                    .production
+                    .line_color
+                    .as_deref(),
+                Some("#aa00cc")
+            );
+        }
+        engine.doc.validate().unwrap();
+        assert!(engine.undo());
+        assert_eq!(engine.doc, before);
     }
 
     #[test]

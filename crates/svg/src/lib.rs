@@ -617,7 +617,9 @@ pub fn import_with_warnings_policy(
     }
 
     let operation_hints = if policy.legacy_style_operations {
-        build_legacy_layers(&mut doc, &pending)?;
+        let shape_ids = build_legacy_layers(&mut doc, &pending)?;
+        // Even legacy layer mapping must not flatten ordinary nested artwork groups.
+        let _ = attach_groups(&mut doc, svg, &shape_ids);
         Vec::new()
     } else {
         // Geometry-preserving import (GEO-01): shapes land unassigned, `<g>` nesting
@@ -639,7 +641,10 @@ pub fn import_with_warnings_policy(
                 hidden: false,
                 locked: false,
                 text: None,
-                production: ShapeProduction::default(),
+                production: ShapeProduction {
+                    line_color: p.color.clone(),
+                    ..Default::default()
+                },
             });
             shape_ids.push(Some(id));
         }
@@ -660,19 +665,23 @@ pub fn import_with_warnings_policy(
     })
 }
 
-/// The Phase-2 mapping, kept verbatim behind `ImportPolicy::legacy_style_operations`:
+/// The Phase-2 layer mapping behind `ImportPolicy::legacy_style_operations`:
 /// one geometry layer per (name, style, colour), with one operation per layer carrying
 /// the style, colour and members.
 fn build_legacy_layers(
     doc: &mut Document,
     pending: &[Option<PendingShape>],
-) -> Result<(), SvgError> {
+) -> Result<Vec<Option<u64>>, SvgError> {
+    let mut ids = Vec::with_capacity(pending.len());
     let mut layers = HashMap::<(String, bool, Option<String>), usize>::new();
     doc.layers.push(Layer::new("cut"));
     ensure_operation(doc, "cut", kind_of(CutStyle::Cut), None);
     layers.insert(("cut".into(), false, None), 0);
     for item in pending {
-        let Some(p) = item else { continue };
+        let Some(p) = item else {
+            ids.push(None);
+            continue;
+        };
         let layer_name = p
             .layer
             .clone()
@@ -700,11 +709,15 @@ fn build_legacy_layers(
             .push_shape(index, p.path.clone())
             .map_err(|e| SvgError::Model(e.to_string()))?
             .id;
+        if let Some(shape) = doc.get_shape_mut(id) {
+            shape.production.line_color = p.color.clone();
+        }
         if let Some(op) = doc.operations.iter_mut().find(|o| o.id == op_id) {
             op.members.push(id);
         }
+        ids.push(Some(id));
     }
-    Ok(())
+    Ok(ids)
 }
 
 /// One `<g>` seen while walking the source tree, in document order (parents first).
@@ -1009,7 +1022,10 @@ fn attach_groups(doc: &mut Document, svg: &str, shape_ids: &[Option<u64>]) -> Ve
     }
     // Keep only groups that hold at least one shape, directly or nested.
     let mut has_shape = vec![false; walk.groups.len()];
-    for leaf in leaves {
+    for (leaf, shape_id) in leaves.iter().zip(shape_ids) {
+        if shape_id.is_none() {
+            continue;
+        }
         for &index in leaf {
             if let Some(slot) = has_shape.get_mut(index) {
                 *slot = true;
@@ -1036,12 +1052,11 @@ fn attach_groups(doc: &mut Document, svg: &str, shape_ids: &[Option<u64>]) -> Ve
             continue;
         }
         if let Some(data_group) = group.data_group
+            && data_group != 0
+            && data_group < u64::MAX
             && used.insert(data_group)
         {
             id_of[index] = data_group;
-            if data_group >= next_id {
-                next_id = data_group.saturating_add(1);
-            }
         }
     }
     for (index, _) in groups.iter().enumerate() {

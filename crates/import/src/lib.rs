@@ -68,7 +68,8 @@ pub struct ImportOptions {
     pub fit_to_page: bool,
     /// The page `fit_to_page` fills, millimetres (width, height).
     pub page_mm: (f64, f64),
-    /// Join open paths whose endpoints are within `join_tolerance_mm`.
+    /// Join loose, ungrouped open paths whose endpoints are within `join_tolerance_mm`.
+    /// Explicitly grouped artwork and compound shapes keep their source geometry.
     pub join: bool,
     pub join_tolerance_mm: f64,
     /// Raster images: pixels per inch for their physical size.
@@ -300,6 +301,9 @@ fn vector_document(
             .push_shape(layer_index, source.path)
             .map_err(|e| bad(name, e))?
             .id;
+        if let Some(shape) = doc.get_shape_mut(shape_id) {
+            shape.production.line_color = color;
+        }
         if let Some(op) = doc.operations.iter_mut().find(|o| o.id == op_id) {
             op.members.push(shape_id);
         }
@@ -335,6 +339,7 @@ fn fit(doc: &mut Document, (page_w, page_h): (f64, f64)) {
 /// within the tolerance is closed. Closed subpaths are left alone.
 fn join_document(doc: &mut Document, tolerance: f64) {
     let mut next_id = doc.next_shape_id;
+    let grouped = doc.group_parent_map();
     for li in 0..doc.layers.len() {
         let mut open: Vec<BezPath> = Vec::new();
         let mut kept: Vec<stencilcraft_doc::Shape> = Vec::new();
@@ -344,6 +349,9 @@ fn join_document(doc: &mut Document, tolerance: f64) {
             .iter()
             .find(|o| o.members.iter().any(|m| old_members.contains(m)))
             .map(|o| o.id);
+        let line_color = op_id
+            .and_then(|id| doc.operations.iter().find(|o| o.id == id))
+            .and_then(|o| o.color.clone());
         for op in &mut doc.operations {
             op.members.retain(|m| !old_members.contains(m));
         }
@@ -352,8 +360,16 @@ fn join_document(doc: &mut Document, tolerance: f64) {
                 continue;
             };
             let mut shape = doc.shapes.remove(pos);
+            let contours = subpaths(&shape.path);
+            if grouped.contains_key(&stencilcraft_doc::GroupChild::Shape(id)) || contours.len() > 1
+            {
+                // Joining loose endpoints must not split a compound path or detach it from
+                // the source group. Keep identity, order and artwork attributes.
+                kept.push(shape);
+                continue;
+            }
             let mut closed = BezPath::new();
-            for sub in subpaths(&shape.path) {
+            for sub in contours {
                 if matches!(sub.elements().last(), Some(PathEl::ClosePath)) {
                     closed.extend(sub.elements().iter().copied());
                 } else if sub.elements().len() > 1 {
@@ -373,7 +389,10 @@ fn join_document(doc: &mut Document, tolerance: f64) {
                 hidden: false,
                 locked: false,
                 text: None,
-                production: Default::default(),
+                production: stencilcraft_doc::ShapeProduction {
+                    line_color: line_color.clone(),
+                    ..Default::default()
+                },
             });
             next_id = next_id.saturating_add(1);
         }

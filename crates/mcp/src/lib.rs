@@ -359,33 +359,21 @@ impl Session {
                 options.join_tolerance_mm =
                     num("join_tolerance").unwrap_or(options.join_tolerance_mm);
                 options.dpi = num("dpi").unwrap_or(options.dpi);
-                let imported = stencilcraft_import::import_file(&path, &options)
+                let mut imported = stencilcraft_import::import_file(&path, &options)
                     .map_err(|e| ProtocolError::Bad(e.to_string()))?;
-                let shapes: Vec<_> = imported
-                    .layers
-                    .iter()
-                    .flat_map(|l| {
-                        l.members
-                            .iter()
-                            .filter_map(|id| imported.get_shape(*id))
-                            .map(|s| {
-                                (
-                                    s.path.clone(),
-                                    stencilcraft_engine::document::style_of_shape(&imported, s.id),
-                                )
-                            })
-                    })
-                    .collect();
+                let images = std::mem::take(&mut imported.images);
                 let mut shape_ids = Vec::new();
-                if !shapes.is_empty() {
-                    match self.engine.run(Command::ShapeAddPaths { shapes }) {
+                if !imported.shapes.is_empty() {
+                    match self.engine.run(Command::ShapeImportArtwork {
+                        source: Box::new(imported),
+                    }) {
                         Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) => shape_ids = ids,
                         Ok(_) => {}
                         Err(e) => return Err(ProtocolError::Bad(e.to_string())),
                     }
                 }
                 let mut image_ids = Vec::new();
-                for image in imported.images {
+                for image in images {
                     if let stencilcraft_engine::Effect::ImageAdded { id } = self
                         .engine
                         .run(Command::ImagePlace { image })

@@ -3903,26 +3903,19 @@ impl StencilApp {
     }
 
     pub fn add_imported_shapes(&mut self, imported: stencilcraft_doc::Document, label: &str) {
-        let shapes = imported
-            .shapes
-            .iter()
-            .map(|shape| {
-                (
-                    shape.path.clone(),
-                    stencilcraft_engine::document::style_of_shape(&imported, shape.id),
-                )
-            })
-            .collect::<Vec<_>>();
-        let count = shapes.len();
+        let count = imported.shapes.len();
         if count == 0 {
-            self.status = format!("no cuttable paths found in {label}");
+            self.status = format!("no vector paths found in {label}");
             return;
         }
-        match self.engine.run(Command::ShapeAddPaths { shapes }) {
-            Ok(_) => {
-                self.select_latest_shape();
+        match self.engine.run(Command::ShapeImportArtwork {
+            source: Box::new(imported),
+        }) {
+            Ok(stencilcraft_engine::Effect::ShapesAdded { ids }) => {
+                self.set_selection(ids);
                 self.status = format!("imported {count} paths from {label}");
             }
+            Ok(_) => {}
             Err(error) => self.status = format!("import failed: {error}"),
         }
     }

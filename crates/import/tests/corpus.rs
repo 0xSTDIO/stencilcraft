@@ -372,3 +372,48 @@ fn svg_registry_preserves_clipped_cut_lines_and_stroke_layers() {
         "{bounds:?}"
     );
 }
+
+#[test]
+fn svg_import_keeps_nested_groups_compound_paths_and_dimensions() {
+    use kurbo::PathEl;
+    use stencilcraft_doc::GroupChild;
+
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40">
+        <g id="ornament" stroke="#123456" fill="none">
+            <g id="details" transform="translate(2 3)">
+                <path d="M1 1L11 1L11 11Z M4 4L8 4"/>
+                <path d="M8 4L10 4"/>
+            </g>
+        </g>
+        <rect x="30" y="20" width="10" height="8"/>
+    </svg>"##;
+    // Endpoint joining remains on by default; the imported design must not be
+    // flattened merely because two neighboring paths happen to touch.
+    let doc = import_bytes(svg, "ornament.svg", &ImportOptions::default()).unwrap();
+    assert_eq!(doc.board.width_mm, 60.0);
+    assert_eq!(doc.board.height_mm, 40.0);
+    assert_eq!(doc.shape_count(), 3);
+    let outer = doc.groups.iter().find(|g| g.name == "ornament").unwrap();
+    let inner = doc.groups.iter().find(|g| g.name == "details").unwrap();
+    assert_eq!(outer.children, vec![GroupChild::Group(inner.id)]);
+    assert_eq!(inner.children.len(), 2);
+    let compound = doc
+        .shapes
+        .iter()
+        .find(|shape| {
+            shape
+                .path
+                .elements()
+                .iter()
+                .filter(|e| matches!(e, PathEl::MoveTo(_)))
+                .count()
+                == 2
+        })
+        .unwrap();
+    assert!(inner.children.contains(&GroupChild::Shape(compound.id)));
+    assert_eq!(compound.production.line_color.as_deref(), Some("#123456"));
+    let bounds = compound.bounds().unwrap();
+    assert!((bounds.x0 - 3.0).abs() < 1e-9);
+    assert!((bounds.y0 - 4.0).abs() < 1e-9);
+    doc.validate().unwrap();
+}
