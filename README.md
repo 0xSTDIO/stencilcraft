@@ -55,7 +55,7 @@
 
 > [!NOTE]
 > `stencilcraft-cli cut` without `--device` is a **dry run**: it prints the exact
-> Graphtec command transcript and never touches hardware. A real send is a
+> device command transcript and never touches hardware. A real send is a
 > deliberate, explicit step — and every model, media preset and cutting mat is
 > chosen in the Send panel the same way.
 
@@ -93,19 +93,9 @@ Explore two original designs created from blank documents using StencilCraft’s
 
 ## Why StencilCraft
 
-- **Familiar.** Laser/vinyl workflow conventions learned clean-room. We drive the
-  reference apps (Silhouette Studio, Cricut Design Space) through their normal UI on
-  licensed installs and read their public documentation. We then write our own
-  implementation. We never use their source code, never disassemble or decompile their
-  binaries, never copy their assets, UI text or branding, and never bypass their
-  licensing or sign-in. The observations and the feature inventory are in
-  [`docs/reference-apps.md`](docs/reference-apps.md); the Silhouette-familiar menu bar is
-  mapped in [`docs/menu-map.md`](docs/menu-map.md). Graphtec protocol facts come from
-  community-reverse-engineered GPL drivers as *specifications only*
-  ([inkscape-silhouette](https://github.com/fablabnbg/inkscape-silhouette),
-  [inkscape-cutcutgo](https://github.com/virtualabs/inkscape-cutcutgo),
-  [pklaus/Silhouette-Cutting-Plotters](https://github.com/pklaus/Silhouette-Cutting-Plotters)) —
-  no GPL code in this MIT/Apache codebase.
+- **Familiar.** A native editor with familiar design workflows and consistent Craft-suite
+  conventions. StencilCraft is an independent clean-room implementation; development
+  follows public documentation and the contributor guidelines in [AGENTS.md](AGENTS.md).
 - **Cut-ready geometry.** Kerf compensation with miter, round or bevel joins, sheet tiling
   with overlap and registration marks, replicate (side, array, fill, mirror, rotate copies),
   offsets, Pathfinder booleans, and path editing (break, join, close, merge, simplify,
@@ -114,7 +104,7 @@ Explore two original designs created from blank documents using StencilCraft’s
   Fallible operations return `Result`; errors become calm messages, never aborts. The
   document reader is corpus-tested against thousands of malformed inputs.
 - **Documented format.** The native document is plain JSON with the extension
-  `.stencilcraft`; the current shared document format is version 2. SVG, DXF R14 and Grbl-style G-code export.
+  `.stencilcraft`; the current shared document format is version 2. SVG, DXF R14 and G-code export.
 - **Agent-native.** The CLI doubles as a JSON-lines control channel and MCP server, so
   agents can load, edit, kerf-apply, tile, export and *dry-run cut* files the way a person
   does — or drive the window that is already open.
@@ -145,8 +135,7 @@ covers build dependencies, tests and other developer commands.
 
 StencilCraft is under active development. [**ROADMAP.md**](ROADMAP.md) has the stage,
 the numbers by dimension and what's next; [`docs/gaps.md`](docs/gaps.md) the ranked
-list of what's missing; [`docs/reference-apps.md`](docs/reference-apps.md) the
-feature-by-feature comparison with Silhouette Studio and Cricut Design Space.
+list of what's missing.
 
 **Where we are: scaffold+.** The document model and `.stencilcraft` round trip, kerf
 compensation (miter, round and bevel joins), sheet tiling with registration marks, and
@@ -154,10 +143,9 @@ SVG/DXF/G-code exports work and are tested. The engine has replicate (side, arra
 mirror, rotate copies), offsets, Pathfinder, alignment, path editing (break, join, close,
 average, merge and delete nodes, node and segment types, simplify, outline stroke),
 compound paths, locked and hidden shapes, and selection queries, all reachable from MCP and
-`run --command`. The desktop shell has a Silhouette-order menu bar, shape tools,
+`run --command`. The desktop shell has a native menu bar, shape tools,
 click/box/lasso selection, an inspector, kerf preview, saves and opens files, and shows the
-**Design → Make** split with a live machine dry-run. `cut` encodes Silhouette/Graphtec Cameo
-streams end to end (the protocol is in place; real-hardware transport is the next step).
+**Design → Make** split with a live machine dry-run. The CLI supports documented device command streams (the protocol is in place; real-hardware transport is the next step).
 
 **What's missing:**
 - SVG features beyond common paths/shapes/groups/transforms/styles (advanced CSS,
@@ -177,8 +165,7 @@ and `apps/{stencilcraft, stencilcraft-cli}`. The egui frontend is its own crate,
 UI can be swapped without touching the engine.
 
 Agent and contributor rules (clean-room, the asset policy, no panics in shipped code,
-quality gates) are in [`AGENTS.md`](AGENTS.md). What we may and may not do with the
-reference apps is in [`docs/reference-apps.md`](docs/reference-apps.md#clean-room-posture).
+quality gates) are in [`AGENTS.md`](AGENTS.md).
 Every bundled asset is listed with its author, source and licence in [`ASSETS.md`](ASSETS.md).
 
 ## Downloads
