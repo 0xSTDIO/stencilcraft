@@ -137,6 +137,7 @@ fn output_scene(
                 class: Some(class_for(style).into()),
                 data_kind: Some(op.kind.kind_name().into()),
                 close_open_contours: dxf && matches!(style, Some(OperationKind::Cut)),
+                fill_rgb: None,
             });
         }
     }
@@ -146,6 +147,7 @@ fn output_scene(
         view_box,
         layers,
         paths,
+        images: Vec::new(),
     })
 }
 

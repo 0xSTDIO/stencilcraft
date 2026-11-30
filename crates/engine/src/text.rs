@@ -1292,6 +1292,8 @@ fn add_monogram(engine: &mut Engine, m: TextMonogram) -> Result<Effect, EngineEr
         flow: TextFlow::Straight,
         letters: Vec::new(),
         transform: IDENTITY_TRANSFORM,
+        wrap_width_mm: None,
+        underline: false,
     };
     spec = prepare(engine, spec, NAME)?;
     let first = layout(&spec, NAME)?;

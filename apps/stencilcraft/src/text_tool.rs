@@ -256,6 +256,8 @@ impl StencilApp {
             flow: stencilcraft_doc::TextFlow::Straight,
             letters: Vec::new(),
             transform: stencilcraft_doc::IDENTITY_TRANSFORM,
+            wrap_width_mm: None,
+            underline: false,
         }
     }
 

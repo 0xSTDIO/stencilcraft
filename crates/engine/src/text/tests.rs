@@ -40,6 +40,8 @@ fn spec(text: &str, font: FontSpec) -> TextSpec {
         flow: TextFlow::Straight,
         letters: Vec::new(),
         transform: IDENTITY_TRANSFORM,
+        wrap_width_mm: None,
+        underline: false,
     }
 }
 

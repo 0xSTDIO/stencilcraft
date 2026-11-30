@@ -17,6 +17,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, PdfError> {
         height_mm: doc.board.height_mm,
         view_box: [0.0, 0.0, doc.board.width_mm, doc.board.height_mm],
         paths: Vec::new(),
+        images: Vec::new(),
     };
     for op in doc
         .operations

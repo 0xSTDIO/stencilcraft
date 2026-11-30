@@ -129,6 +129,7 @@ pub fn place(pixels: &RgbaImage, name: &str, dpi: f64) -> Result<RasterImage, Ra
         width_px: pixels.width(),
         height_px: pixels.height(),
         png_base64: encode_png_base64(pixels)?.into(),
+        original_png_base64: None,
     })
 }
 
