@@ -98,9 +98,8 @@ clean-room posture for studying Silhouette Studio and Cricut Design Space.
 11. **Raster trace**: PNG, JPEG, BMP, GIF, TIFF and WebP import as placed image objects
    (bounded decoding) and `image.trace` traces them with threshold, despeckle, low/high-pass
    filters, colour-range mode, smoothing and corner threshold, in all-edges, outer-edge or
-   detach mode, plus background removal (`stencilcraft-raster`). Missing: HEIC/HEIF (no
-   permissively licensed pure-Rust decoder), centreline tracing and curve fitting beyond
-   midpoint quadratics; `image.trace-colours` traces by colour into layers. The desktop places PNG/JPEG as
+   detach mode, plus background removal (`stencilcraft-raster`). Missing: HEIC/HEIF (the optional shared decoder is not enabled), centreline tracing and curve fitting beyond
+   midpoint quadratics; `image.trace-colours` traces by colour into layers. The desktop places PNG, JPEG, JPEG-LS, BMP, GIF, TIFF and WebP as
    image objects at 300 dpi, draws them under the cut lines, and lets you pick, drag,
    undo and delete them, and traces them from the Trace panel (see item 24).
 12. **PDF/EPS/AI import and PDF/PNG/JPEG export**: vector paths from PDF, EPS/PS and

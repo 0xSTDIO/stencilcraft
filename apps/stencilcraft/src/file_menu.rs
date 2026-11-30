@@ -51,6 +51,21 @@ impl ExportKind {
 pub const EXPORT_DPI: f64 = 300.0;
 
 impl StencilApp {
+    /// Keep both desktop image pickers in sync with the shared raster capability registry.
+    pub fn import_image_dialog(&mut self) {
+        let extensions: Vec<_> = stencilcraft_import::FORMAT_CAPABILITIES
+            .iter()
+            .filter(|capability| capability.raster)
+            .flat_map(|capability| capability.extensions.iter().copied())
+            .collect();
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Raster images", &extensions)
+            .pick_file()
+        {
+            self.import_image(path);
+        }
+    }
+
     pub fn import_vector_dialog(&mut self, kind: ImportKind) {
         let (name, extensions) = kind.filter();
         if let Some(path) = rfd::FileDialog::new()

@@ -3954,8 +3954,7 @@ impl StencilApp {
         }
     }
 
-    /// Place a PNG/JPEG on the page as Silhouette Studio does: at 300 dpi, at the page's top
-    /// left, selected, ready to trace with the Trace panel.
+    /// Place a raster image at 300 dpi at the page's top left, selected.
     pub fn import_image(&mut self, path: std::path::PathBuf) {
         let name = path
             .file_name()
@@ -4308,14 +4307,7 @@ impl StencilApp {
                     self.import_svg(path);
                 }
             }
-            TopMenuAction::ImportImage => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PNG or JPEG", &["png", "jpg", "jpeg"])
-                    .pick_file()
-                {
-                    self.import_image(path);
-                }
-            }
+            TopMenuAction::ImportImage => self.import_image_dialog(),
             TopMenuAction::ExportSvg => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("SVG", &["svg"])
@@ -5265,14 +5257,7 @@ impl StencilApp {
                 });
                 self.select_latest_shape();
             }
-            Some(ToolsAction::Image) => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PNG or JPEG", &["png", "jpg", "jpeg"])
-                    .pick_file()
-                {
-                    self.import_image(path);
-                }
-            }
+            Some(ToolsAction::Image) => self.import_image_dialog(),
             Some(ToolsAction::Text) => self.active_tool = ActiveTool::Text,
             None => {}
         }
@@ -9062,6 +9047,52 @@ mod tests {
         app.prefs.import_join_lines = false;
         let o = app.import_options_for(dxf);
         assert!(!o.fit_to_page && !o.join);
+    }
+
+    #[test]
+    fn desktop_places_common_raster_artwork_without_changing_decoded_pixels() {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-raster-artwork-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let fixture = stencilcraft_raster::RgbaImage::from_fn(12, 8, |x, y| {
+            craft_raster_codecs::common::Pixel(if x < 6 {
+                [235, 140, 50, 255]
+            } else if y < 4 {
+                [35, 115, 175, 255]
+            } else {
+                [250, 250, 220, 255]
+            })
+        });
+        let mut app = StencilApp::new(None);
+        app.prefs.png_autotrace = false;
+        for (index, extension) in ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("artwork.{extension}");
+            let bytes = craft_raster_codecs::common::encode_for_path(&name, &fixture).unwrap();
+            let decoded = stencilcraft_raster::decode(&bytes).unwrap();
+            let path = dir.join(&name);
+            std::fs::write(&path, bytes).unwrap();
+            app.import_image(path);
+            assert_eq!(app.engine.doc.images.len(), index + 1, "{extension}");
+            let placed = app.engine.doc.images.last().unwrap();
+            assert_eq!(placed.name, name);
+            assert_eq!(app.selected_image, Some(placed.id));
+            assert_eq!((placed.x_mm, placed.y_mm), (0.0, 0.0));
+            assert!((placed.width_mm - 12.0 * 25.4 / 300.0).abs() < 1e-9);
+            assert!((placed.height_mm - 8.0 * 25.4 / 300.0).abs() < 1e-9);
+            assert_eq!(stencilcraft_raster::image_pixels(placed).unwrap(), decoded);
+        }
+        assert!(app.engine.undo());
+        assert_eq!(app.engine.doc.images.len(), 7);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
