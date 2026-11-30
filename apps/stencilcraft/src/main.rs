@@ -5642,6 +5642,16 @@ impl StencilApp {
             inspector = inspector.kind(kind);
         }
         let _ = inspector.show(ui, |ui, _| {
+            if !self.send_mode {
+                // Inspector's native Panel already scrolls. Keep the same regular body inset
+                // without nesting an egui scroll area and frame inside it.
+                craft_ui::layout_components::Stack::new()
+                    .pad(craft_ui::contract::Pad::Regular)
+                    .fill_width()
+                    .show(ui, |ui, _| self.inspector(ui));
+                return;
+            }
+            // Leave the independent Send pane layout unchanged.
             // `Inspector` uses `Pad::None` for its body while its header uses `Pad::Regular`.
             // Inset the scrolled body with the same `space.pad.regular` token so text and
             // sections never sit flush against the panel edge.
@@ -11366,6 +11376,63 @@ mod tests {
             frame(&ctx, &mut app, vec![], StencilApp::inspector);
             frame(&ctx, &mut app, vec![], StencilApp::layers_panel);
         }
+    }
+
+    #[test]
+    fn native_inspector_scroll_reaches_and_selects_the_last_object() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        for x in 0..40 {
+            app.run_command(Command::ShapeAddRect {
+                x: f64::from(x),
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            });
+        }
+        app.set_selection([]);
+        let last = app.engine.doc.shapes().last().unwrap().id;
+        let style = stencilcraft_engine::document::style_of_shape(&app.engine.doc, last);
+        let label = format!("Shape #{last} · {style:?}");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![], StencilApp::inspector_panel);
+        }
+        // Move over the panel body, then scroll its native scroll region far enough to reach
+        // the last row. Click the real row rather than setting the selection directly.
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))],
+            StencilApp::inspector_panel,
+        );
+        for _ in 0..20 {
+            frame(
+                &ctx,
+                &mut app,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }],
+                StencilApp::inspector_panel,
+            );
+        }
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![], StencilApp::inspector_panel);
+        }
+        let output = frame(&ctx, &mut app, vec![], StencilApp::inspector_panel);
+        let row = node_rect(&output, &label);
+        assert!(
+            row.top() >= 0.0 && row.bottom() <= 800.0,
+            "the last row scrolls into view: {row:?}"
+        );
+        let at = row.center();
+        click(&ctx, &mut app, StencilApp::inspector_panel, at);
+        assert_eq!(app.selected_shapes, vec![last]);
     }
 
     #[test]
