@@ -42,14 +42,23 @@ pub trait FormatHandler: Sync {
 Wired in: CLI `import --in FILE` and every `--in FILE` (`run`, `tile-preview`, `cut`,
 `print-cut`), and MCP `doc.open` / `doc_open`.
 
-## Cricut Design Space
+## Vendor file compatibility
 
-Design Space has no local proprietary document format. Projects are stored in Cricut's
-cloud behind an account sign-in, and the app imports and exports only standard files (SVG,
-DXF, PNG, JPG, PDF and similar). So there is nothing Cricut-specific to read or write. Its
-interchange formats are covered by the SVG/DXF/PDF/raster handlers. (Cricut help centre:
-<https://help.cricut.com/hc/en-us>. Sign-in requirement observed on 9.83.76, see
-`docs/reference-apps.md`.)
+The desktop **Help → Design File Compatibility** reference shows vendor families and software file formats. It is informational; it does not select a device, change document settings, or assert hardware compatibility.
+
+| Vendor families | Vendor software and accepted design formats | StencilCraft file support | Direct device integration |
+| --- | --- | --- | --- |
+| Silhouette Cameo, Portrait, Curio | Silhouette Studio: STUDIO/STUDIO3, DXF, raster images; SVG/PDF depend on the Studio edition | Partial read-only STUDIO/STUDIO3 import (outlines and page size; no protected files); standard SVG/DXF import and export | Preliminary existing integration; physical hardware coverage incomplete |
+| Cricut Joy, Explore, Maker, Venture | Design Space: SVG, DXF (desktop only) and common raster images | Standard SVG/DXF import and export; no native cloud project import or export | Not available |
+| Brother ScanNCut CM, ScanNCut DX (SDX) | CanvasWorkspace: SVG, DXF, CWPRJ and FCM | Standard SVG/DXF import and export; no CWPRJ/FCM import or export | Not available |
+
+StencilCraft also exports PNG and JPEG images. Foreign format support does not imply full round-trip fidelity, model compatibility, or endorsement by a vendor. These are file format descriptions, not instructions for device operation.
+
+Vendor references (public documentation):
+
+- Silhouette: [file formats and editions](https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000282776-file-types-and-features), [product families](https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000273294-installing-and-using-silhouette-studio).
+- Cricut: [Design Space FAQ](https://help.cricut.com/hc/en-us/articles/360009503353-Design-Space-FAQ), [supported uploaded image formats](https://help.cricut.com/hc/en-us/articles/360009556313-How-to-upload-images-into-Design-Space).
+- Brother: [CanvasWorkspace formats](https://support.brother.com/g/b/faqend.aspx?c=au&faqid=faqh00100943_000&lang=en&prod=hf_sdx2250deas), [CanvasWorkspace families](https://help.brother-usa.com/app/answers/detail/a_id/154278/p/5877).
 
 ## Clean-room rule for proprietary formats
 

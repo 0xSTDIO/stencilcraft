@@ -99,6 +99,8 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-11-29 — Help: added a read-only design-file compatibility reference naming vendor
+  families and distinguishing supported file interchange from unverified device integration.
 - 2026-11-15 — Agent surface: JSON-RPC envelopes and bounded line reads use `craft-jsonrpc`;
   initialization, version negotiation and tool envelopes use `craft-mcp`. StencilCraft retains
   tool routing and legacy controls. Oversized batches are rejected before

@@ -60,6 +60,7 @@ mod build_flavor;
 mod click_draw;
 mod colour_panels;
 mod control;
+mod design_file_compatibility;
 mod distort_tool;
 mod doc_tabs;
 mod effects;
@@ -991,6 +992,7 @@ pub enum TopMenuAction {
     SetTheme(stencilcraft_ui_egui::ColorTheme),
     HelpManual,
     HelpCheatsheet,
+    HelpFileCompatibility,
     HelpAbout,
     /// Type › Spelling…: the Check Spelling dialog.
     CheckSpelling,
@@ -1626,6 +1628,8 @@ pub struct StencilApp {
     pub print_preview: Option<print_preview::PrintPreview>,
     /// File › Print was chosen; the next frame (which has the context) shows the preview.
     pub print_requested: bool,
+    /// Help-only file compatibility reference; never changes a device setting.
+    pub design_file_reference: Option<design_file_compatibility::ReferenceVendor>,
     /// The panel shown last (Panel Mode › Multiple stacks the next one under it).
     pub last_shown_panel: Option<WorkspacePanel>,
     /// Preferences › Restore Factory Defaults is waiting for its confirmation.
@@ -1964,6 +1968,7 @@ impl StencilApp {
             last_shown_panel: None,
             print_preview: None,
             print_requested: false,
+            design_file_reference: None,
             selection_name_draft: String::new(),
             mat_before_unload: None,
             pending_style: None,
@@ -4770,6 +4775,10 @@ impl StencilApp {
             TopMenuAction::SetTheme(theme) => {
                 self.theme = theme;
                 self.save_prefs();
+            }
+            TopMenuAction::HelpFileCompatibility => {
+                self.design_file_reference =
+                    Some(design_file_compatibility::ReferenceVendor::default());
             }
             TopMenuAction::HelpManual
             | TopMenuAction::HelpCheatsheet
@@ -8390,6 +8399,7 @@ impl eframe::App for StencilApp {
         content.app.retain_valid_selection();
         content.app.new_document_dialog(ui);
         content.app.spelling_dialog(ui);
+        content.app.design_file_compatibility_dialog(ui);
         content.app.restore_defaults_dialog(ui);
         if std::mem::take(&mut content.app.print_requested) {
             content.app.request_print(ui.ctx());

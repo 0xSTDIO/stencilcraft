@@ -1505,6 +1505,7 @@ fn help() -> Vec<MenuEntry<A>> {
             .into(),
         item("Keyboard Shortcuts", A::HelpCheatsheet).into(),
         item("Tutorials", A::HelpManual).into(),
+        item("Design File Compatibility", A::HelpFileCompatibility).into(),
         SEP,
         item("About StencilCraft", A::HelpAbout).into(),
     ]
