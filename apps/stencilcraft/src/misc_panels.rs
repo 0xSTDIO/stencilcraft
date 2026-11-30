@@ -1,10 +1,10 @@
 //! Edit › History, Edit › Preferences and Select › Save/Edit Selection panels.
 
-use craft_theme::{ControlSize, TypeRole, Variant};
-use craft_ui::buttons::Button;
+use craft_theme::TypeRole;
 use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Text};
+use craft_ui::patterns::panels::{HistoryEvent, HistoryKey, HistoryPanel, HistoryRow};
 use craft_ui::pickers::Select;
 use craft_ui::sections::Panel;
 use craft_ui::text::TextField;
@@ -85,51 +85,35 @@ impl StencilApp {
     pub fn history_panel(&mut self, ui: &mut egui::Ui) {
         let undo = self.engine.undo_labels();
         let redo = self.engine.redo_labels();
+        let done = undo.len();
+        let start = HistoryRow::state(0, crate::i18n::t("Start"));
+        let rows: Vec<_> = std::iter::once(start)
+            .chain(
+                undo.iter()
+                    .enumerate()
+                    .map(|(i, label)| HistoryRow::state((i + 1) as u64, history_title(label))),
+            )
+            .chain(redo.iter().enumerate().map(|(i, label)| {
+                HistoryRow::state((done + i + 1) as u64, history_title(label)).redo(true)
+            }))
+            .collect();
+        let current = Some(HistoryKey::State(done as u64));
         let mut go_to = None;
         let _ = Panel::new("History")
             .id_salt("stencilcraft-history-panel")
+            .collection_body()
+            .footer(|ui, _| hint(ui, "Click a step to go back (or forward) to it."))
             .show(ui, |ui, _| {
-                if Button::new("Start")
-                    .variant(if undo.is_empty() {
-                        Variant::SECONDARY
-                    } else {
-                        Variant::GHOST
-                    })
-                    .size(ControlSize::Sm)
-                    .id_salt("history-start")
-                    .show(ui)
-                    .clicked()
-                {
-                    go_to = Some(0);
-                }
-                for (i, label) in undo.iter().enumerate() {
-                    let current = i + 1 == undo.len();
-                    if Button::new(history_title(label))
-                        .variant(if current {
-                            Variant::SECONDARY
-                        } else {
-                            Variant::GHOST
-                        })
-                        .size(ControlSize::Sm)
-                        .id_salt(("history-undo", i))
-                        .show(ui)
-                        .clicked()
-                    {
-                        go_to = Some(i + 1);
+                let output = HistoryPanel::new(&rows, current)
+                    .can_delete(|_| false)
+                    .show(ui);
+                if !ui.is_sizing_pass() {
+                    for event in output.events {
+                        if let HistoryEvent::Select(HistoryKey::State(state)) = event {
+                            go_to = usize::try_from(state).ok().filter(|&i| i < rows.len());
+                        }
                     }
                 }
-                for (i, label) in redo.iter().enumerate() {
-                    if Button::new(history_title(label))
-                        .variant(Variant::GHOST)
-                        .size(ControlSize::Sm)
-                        .id_salt(("history-redo", i))
-                        .show(ui)
-                        .clicked()
-                    {
-                        go_to = Some(undo.len() + i + 1);
-                    }
-                }
-                hint(ui, "Click a step to go back (or forward) to it.");
             });
         if let Some(done) = go_to {
             self.history_go_to(done);

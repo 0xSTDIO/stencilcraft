@@ -11830,6 +11830,58 @@ mod tests {
     }
 
     #[test]
+    fn native_history_panel_selects_actual_undo_and_redo_states() {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        app.run_command(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        });
+        app.run_command(Command::ShapeAddEllipse {
+            x: 10.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        });
+        let panel = StencilApp::history_panel;
+        let out = frame(&ctx, &mut app, vec![], panel);
+        click(&ctx, &mut app, panel, node_center(&out, "Add rect"));
+        assert_eq!(app.engine.doc.shape_count(), 1);
+        assert_eq!(app.engine.redo_labels().len(), 1);
+
+        let out = frame(&ctx, &mut app, vec![], panel);
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let (start, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Start") && node.supports_action(Action::Click))
+            .unwrap();
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *start,
+                data: None,
+            })],
+            panel,
+        );
+        assert_eq!(app.engine.doc.shape_count(), 0);
+        assert_eq!(app.engine.redo_labels().len(), 2);
+
+        let out = frame(&ctx, &mut app, vec![], panel);
+        click(&ctx, &mut app, panel, node_center(&out, "Add ellipse"));
+        assert_eq!(app.engine.doc.shape_count(), 2);
+        assert!(app.engine.redo_labels().is_empty());
+    }
+
+    #[test]
     fn checkbox_interactions_change_preview_and_layer_visibility() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
