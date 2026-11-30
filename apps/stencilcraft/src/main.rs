@@ -692,6 +692,66 @@ pub enum ActiveTool {
 }
 
 impl ActiveTool {
+    /// Stable app-scope command id for use by the framework's tool surfaces.
+    pub fn command_id(self) -> &'static str {
+        match self {
+            Self::Select => "stencilcraft.tool.select",
+            Self::DirectSelect => "stencilcraft.tool.direct-select",
+            Self::ConvertPoint => "stencilcraft.tool.convert-point",
+            Self::BoxSelect => "stencilcraft.tool.box-select",
+            Self::LassoSelect => "stencilcraft.tool.lasso-select",
+            Self::Pen => "stencilcraft.tool.pen",
+            Self::Line => "stencilcraft.tool.line",
+            Self::Polyline => "stencilcraft.tool.polyline",
+            Self::Curve => "stencilcraft.tool.curve",
+            Self::Arc => "stencilcraft.tool.arc",
+            Self::Freehand => "stencilcraft.tool.freehand",
+            Self::SmoothFreehand => "stencilcraft.tool.smooth-freehand",
+            Self::Knife => "stencilcraft.tool.knife",
+            Self::Eraser => "stencilcraft.tool.eraser",
+            Self::Rect => "stencilcraft.tool.rect",
+            Self::RoundedRect => "stencilcraft.tool.rounded-rect",
+            Self::Ellipse => "stencilcraft.tool.ellipse",
+            Self::Polygon => "stencilcraft.tool.polygon",
+            Self::Star => "stencilcraft.tool.star",
+            Self::Text => "stencilcraft.tool.text",
+            Self::TraceImage => "stencilcraft.tool.trace-image",
+            Self::Hand => "stencilcraft.tool.hand",
+            Self::Zoom => "stencilcraft.tool.zoom",
+            Self::Measure => "stencilcraft.tool.measure",
+        }
+    }
+
+    pub fn from_command_id(id: &str) -> Option<Self> {
+        match id {
+            "stencilcraft.tool.select" => Some(Self::Select),
+            "stencilcraft.tool.direct-select" => Some(Self::DirectSelect),
+            "stencilcraft.tool.convert-point" => Some(Self::ConvertPoint),
+            "stencilcraft.tool.box-select" => Some(Self::BoxSelect),
+            "stencilcraft.tool.lasso-select" => Some(Self::LassoSelect),
+            "stencilcraft.tool.pen" => Some(Self::Pen),
+            "stencilcraft.tool.line" => Some(Self::Line),
+            "stencilcraft.tool.polyline" => Some(Self::Polyline),
+            "stencilcraft.tool.curve" => Some(Self::Curve),
+            "stencilcraft.tool.arc" => Some(Self::Arc),
+            "stencilcraft.tool.freehand" => Some(Self::Freehand),
+            "stencilcraft.tool.smooth-freehand" => Some(Self::SmoothFreehand),
+            "stencilcraft.tool.knife" => Some(Self::Knife),
+            "stencilcraft.tool.eraser" => Some(Self::Eraser),
+            "stencilcraft.tool.rect" => Some(Self::Rect),
+            "stencilcraft.tool.rounded-rect" => Some(Self::RoundedRect),
+            "stencilcraft.tool.ellipse" => Some(Self::Ellipse),
+            "stencilcraft.tool.polygon" => Some(Self::Polygon),
+            "stencilcraft.tool.star" => Some(Self::Star),
+            "stencilcraft.tool.text" => Some(Self::Text),
+            "stencilcraft.tool.trace-image" => Some(Self::TraceImage),
+            "stencilcraft.tool.hand" => Some(Self::Hand),
+            "stencilcraft.tool.zoom" => Some(Self::Zoom),
+            "stencilcraft.tool.measure" => Some(Self::Measure),
+            _ => None,
+        }
+    }
+
     pub fn icon(self) -> IconId {
         IconId::new(self.icon_name())
     }
@@ -8309,7 +8369,9 @@ impl eframe::App for StencilApp {
             menu.poll(self, ctx, raw_input);
             self.native_menu = Some(menu);
         }
-        framework::before_input(ctx, self.theme);
+        if let Some(tool) = framework::before_input(ctx, self.theme) {
+            self.active_tool = tool;
+        }
     }
 
     /// The window's background, which shows in the gaps between docked panels: the theme's
@@ -9942,7 +10004,7 @@ mod tests {
         });
         let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let send_key = |app: &mut StencilApp, key: Option<(egui::Key, egui::Modifiers)>| {
-            crate::framework::before_input(&ctx, app.theme);
+            let _ = crate::framework::before_input(&ctx, app.theme);
             let events = key
                 .into_iter()
                 .map(|(k, modifiers)| egui::Event::Key {
@@ -12097,6 +12159,38 @@ mod tests {
     }
 
     #[test]
+    fn registered_tool_commands_reach_the_app_without_replacing_legacy_shortcuts() {
+        use craft_ui::runtime::commands::{self, FireSource};
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        let mut app = StencilApp::new(None);
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+        frame(&ctx, &mut app, vec![], |_, ui| {
+            let command = commands::resolve(ui.ctx(), ActiveTool::Ellipse.command_id());
+            assert!(command.enabled);
+            assert_eq!(command.icon.as_deref(), Some("circle"));
+            assert!(command.chord.is_some());
+            assert!(commands::fire(
+                ui.ctx(),
+                ActiveTool::Ellipse.command_id(),
+                FireSource::Palette,
+            ));
+        });
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+        assert_eq!(app.active_tool, ActiveTool::Ellipse);
+        // The existing raw key handler still runs the tool shortcut exactly once.
+        frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::V, egui::Modifiers::NONE)],
+            |app, ui| app.handle_keyboard_shortcuts(ui.ctx()),
+        );
+        assert_eq!(app.active_tool, ActiveTool::Select);
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
+        assert_eq!(app.active_tool, ActiveTool::Select);
+    }
+
+    #[test]
     fn tool_rail_switches_active_tools_and_shortcuts() {
         let mut app = StencilApp::new(None);
         assert_eq!(app.active_tool, ActiveTool::Select);
@@ -12146,17 +12240,17 @@ mod tests {
         crate::framework::install_headless(&ctx).unwrap();
 
         crate::i18n::set_current(craft_i18n::Lang::EN);
-        crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+        let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
         assert!(!ctx.global_style().right_to_left);
 
         if let Some(he) = crate::i18n::shared().from_code("he") {
             crate::i18n::set_current(he);
             crate::framework::install_fonts(&ctx, he);
-            crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+            let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
             assert!(ctx.global_style().right_to_left);
 
             crate::i18n::set_current(craft_i18n::Lang::EN);
-            crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
+            let _ = crate::framework::before_input(&ctx, stencilcraft_ui_egui::ColorTheme::Dark);
             assert!(!ctx.global_style().right_to_left);
         }
     }
