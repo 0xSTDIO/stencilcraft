@@ -21,6 +21,18 @@ The no-panic clippy lints are workspace-level (`unwrap_used`, `expect_used`, `pa
 `unreachable`, `todo`, `unimplemented` are all `deny`); `clippy.toml` re-allows them in
 tests. Shipped code returns `Result`/`Option` — see AGENTS.md › "Never crash".
 
+## Localization
+
+The optional shared translation data lives in [craft-i18n](https://github.com/storytold/craft-i18n).
+Set `CRAFT_I18N_DIR` to an absolute path to its checkout when building. Without it, StencilCraft
+continues to build and run in English. The Preferences language picker shows the available
+app catalogs and missing translations fall back to English. Translations are contributed in the
+shared catalog repository, not in application source files.
+
+`cargo xtask i18n-report` runs the focused menu, tool and New Document pseudo-locale audit and
+prints the missing catalog keys per embedded language. This is a starting inventory, not a
+complete every-panel visual audit. Filenames and user-defined preset names are kept literal.
+
 ## Toolchain
 
 Rust 1.95 or later (edition 2024), installed through rustup. On Ubuntu, the distro's

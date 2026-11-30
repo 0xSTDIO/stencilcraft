@@ -256,7 +256,9 @@ fn emit_i18n_catalogs() {
 }
 
 fn rust_str_lit(path: &std::path::Path) -> String {
-    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Keep Windows paths in their ordinary absolute form, rather than canonicalize's extended
+    // path syntax, matching the suite's shared catalog embedding convention.
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     format!("{:?}", abs.to_string_lossy().as_ref())
 }
 

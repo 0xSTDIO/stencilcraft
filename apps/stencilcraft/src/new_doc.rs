@@ -457,7 +457,7 @@ pub struct Card {
 impl From<&Preset> for Card {
     fn from(p: &Preset) -> Self {
         Card {
-            title: p.name.to_string(),
+            title: crate::i18n::t(p.name),
             width_mm: p.width_mm,
             height_mm: p.height_mm,
             mat: p.mat,
@@ -756,16 +756,16 @@ impl NewDocState {
                     ui.visuals().weak_text_color()
                 };
                 let format = text_format(ui, TypeRole::Label, color);
+                let title = crate::i18n::t(title);
                 let galley = ui
                     .painter()
                     .layout_job(egui::text::LayoutJob::single_section(
-                        (*title).to_string(),
+                        title.clone(),
                         format.clone(),
                     ));
                 let (_, rect) =
                     ui.allocate_space(vec2(galley.size().x, galley.size().y + 2.0 * pad));
                 let response = ui.interact(rect, *id, Sense::click());
-                let title = (*title).to_owned();
                 response
                     .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &title));
                 if ui.is_rect_visible(rect) {
@@ -792,11 +792,15 @@ impl NewDocState {
 
     fn card_grid(&mut self, ui: &mut Ui, recent: &[RecentDoc]) {
         let cards = self.cards(recent);
-        let heading = if self.tab == 0 {
-            format!("Recent ({})", cards.len())
-        } else {
-            format!("Blank Document Presets ({})", cards.len())
-        };
+        let count = cards.len().to_string();
+        let heading = crate::i18n::fill(
+            if self.tab == 0 {
+                "Recent ({count})"
+            } else {
+                "Blank Document Presets ({count})"
+            },
+            &[("count", &count)],
+        );
         let _ = Text::new(heading)
             .role(TypeRole::Label)
             .shade(Shade::Muted)

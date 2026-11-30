@@ -50,13 +50,23 @@ fn main() -> Result<(), String> {
         "fmt" => cargo_ok(&["cargo", "fmt"]),
         "clippy" => clippy(),
         "test" => cargo_ok(&["cargo", "test", "--workspace"]),
+        "i18n-report" => cargo_ok(&[
+            "cargo",
+            "test",
+            "-p",
+            "stencilcraft",
+            "i18n::tests::untranslated_report",
+            "--",
+            "--exact",
+            "--nocapture",
+        ]),
         "version" => version::run(&root()?, &rest),
         "-h" | "--help" | "help" => {
             help();
             Ok(())
         }
         other => Err(format!(
-            "xtask: unknown task {other} (methods: ci, layers, fmt, clippy, test, version)"
+            "xtask: unknown task {other} (methods: ci, layers, fmt, clippy, test, i18n-report, version)"
         )),
     }
 }
@@ -181,5 +191,6 @@ fn help() {
     println!("  fmt     cargo fmt --all");
     println!("  clippy  cargo clippy --workspace --all-targets");
     println!("  test    cargo test --workspace");
+    println!("  i18n-report  show missing translations for menus, tools and New Document");
     println!("  version show or set the workspace version");
 }

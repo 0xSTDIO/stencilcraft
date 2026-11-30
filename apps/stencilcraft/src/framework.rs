@@ -52,7 +52,7 @@ fn host_for(lang: Lang) -> Arc<Host> {
 
 /// The rail's existing tool table is also the source of command metadata. Register the
 /// labels/icons/chords with the command board without moving legacy key dispatch yet.
-fn tool_catalog(lang: Lang) -> Option<AppCatalog> {
+pub(crate) fn tool_catalog(lang: Lang) -> Option<AppCatalog> {
     static CACHED: Mutex<Option<(Lang, Option<AppCatalog>)>> = Mutex::new(None);
     let mut guard = CACHED
         .lock()

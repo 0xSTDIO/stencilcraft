@@ -153,32 +153,24 @@ pub fn normalize_legacy_tag(tag: &str) -> Cow<'_, str> {
 }
 
 fn match_tag_with_legacy(catalog: &I18n, raw: &str) -> Option<Lang> {
-    let normalized = normalize_legacy_tag(raw);
-    if let Some(lang) = catalog.match_tag(normalized.as_ref()) {
-        return Some(lang);
-    }
-    let cleaned = normalized
-        .trim()
-        .split(['.', '@'])
-        .next()
-        .unwrap_or("")
-        .replace('_', "-");
-    let mut candidate = cleaned.as_str();
-    loop {
-        if let Some(lang) = catalog.from_code(candidate) {
-            return Some(lang);
-        }
-        match candidate.rsplit_once('-') {
-            Some((parent, _)) => candidate = parent,
-            None => return None,
-        }
-    }
+    // Let the shared negotiator preserve script boundaries and reject invalid/oversized tags.
+    // Stripping subtags again here could return a script-incompatible catalog.
+    catalog.match_tag(normalize_legacy_tag(raw).as_ref())
 }
 
 pub fn resolve(pref: &str) -> Lang {
     let catalog = shared();
     let trimmed = pref.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(SYSTEM) {
+        // Match the shared POSIX preference order, retaining the app's legacy language aliases.
+        #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+        if let Ok(value) = std::env::var("LANGUAGE")
+            && let Some(lang) = value
+                .split(':')
+                .find_map(|tag| match_tag_with_legacy(&catalog, tag))
+        {
+            return lang;
+        }
         for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = std::env::var(key)
                 && !val.trim().is_empty()
@@ -261,6 +253,140 @@ mod tests {
             assert_eq!(resolve("iw-IL"), he_lang);
             assert_eq!(resolve("iw_IL.UTF-8"), he_lang);
             assert!(is_rtl_lang(he_lang));
+        }
+    }
+
+    #[test]
+    fn locale_matching_respects_script_boundaries_and_legacy_aliases() {
+        const EMBEDDED: &craft_i18n::Embedded = &[
+            ("bs", "", ""),
+            ("he", "", ""),
+            ("zh-hans", "", ""),
+            ("zh-hant", "", ""),
+        ];
+        let (catalog, _) = I18n::new(EMBEDDED, &["bs", "he", "zh-hans", "zh-hant"]);
+        assert_eq!(match_tag_with_legacy(&catalog, "bs-Cyrl"), None);
+        assert_eq!(
+            match_tag_with_legacy(&catalog, "iw_IL.UTF-8"),
+            catalog.from_code("he")
+        );
+        assert_eq!(
+            match_tag_with_legacy(&catalog, "zh_CN.UTF-8"),
+            catalog.from_code("zh-hans")
+        );
+        assert_eq!(
+            match_tag_with_legacy(&catalog, "zh_TW.UTF-8"),
+            catalog.from_code("zh-hant")
+        );
+    }
+
+    /// Report the actual menu, tool and New Document display paths. The shared pseudo locale
+    /// collects the English keys hit by these paths; a missing catalog row is informational.
+    #[test]
+    fn untranslated_report() {
+        use crate::menus::{MenuEntry, MenuItem};
+        use crate::{StencilApp, TopMenuAction, new_doc};
+
+        fn visit(item: &MenuItem<TopMenuAction>, shown: &mut Vec<(String, String)>) {
+            shown.push((item.label().to_owned(), item.shown_label()));
+            if let Some(children) = item.children() {
+                for entry in children {
+                    if let MenuEntry::Item(child) = entry {
+                        visit(child, shown);
+                    }
+                }
+            }
+        }
+
+        let mut app = StencilApp::new(None);
+        app.recent_files = vec!["Recent.stencilcraft".to_owned()];
+        let previous = current();
+        set_current(Lang::PSEUDO);
+        let mut shown = Vec::new();
+        for menu in crate::menus::build(&app) {
+            visit(&menu, &mut shown);
+        }
+        let translated = |source: &str| {
+            shown
+                .iter()
+                .any(|(key, label)| key == source && label.contains('⟦'))
+        };
+        assert!(translated("File"));
+        assert!(translated("Design File Compatibility"));
+        assert!(
+            shown
+                .iter()
+                .any(|(key, label)| key == "Recent.stencilcraft" && label == key)
+        );
+        // The shared rail resolves its labels through the registered command catalog, not
+        // through a label field on each RailTool. Check the real rail command references.
+        let catalog = crate::framework::tool_catalog(Lang::PSEUDO)
+            .expect("the shared tool command catalog registers");
+        let tools = crate::build_tool_slots();
+        assert!(!tools.is_empty());
+        for tool in tools.iter().flat_map(|slot| &slot.tools) {
+            assert!(
+                catalog
+                    .defs()
+                    .iter()
+                    .any(|def| { def.command == tool.command && def.label.contains('⟦') }),
+                "a rail tool has no translated registered command"
+            );
+        }
+
+        let mut document = new_doc::NewDocState::default();
+        let mut saved = new_doc::Choice::default().recent();
+        saved.name = "Recent".to_owned();
+        document.saved.push(saved);
+        let cards = document.cards(&[]);
+        assert!(
+            cards.iter().any(|card| card.title == "Recent"),
+            "user preset names stay literal"
+        );
+        assert!(
+            cards.iter().any(|card| card.title.contains('⟦')),
+            "built-in presets are translated"
+        );
+        for (index, category) in new_doc::CATEGORIES.iter().enumerate() {
+            let _ = t(category.title);
+            document.tab = index + 1;
+            let _ = document.cards(&[]);
+        }
+        let _ = fill("Recent ({count})", &[("count", "1")]);
+        let _ = fill("Blank Document Presets ({count})", &[("count", "1")]);
+        set_current(previous);
+
+        let catalog = shared();
+        let keys = catalog.looked_up();
+        assert!(
+            keys.len() > 100,
+            "menu and tool scan produced only {} keys",
+            keys.len()
+        );
+        if CRAFT_I18N.iter().all(|&(_, _, app)| app.trim().is_empty()) {
+            eprintln!(
+                "{} lookup keys; no embedded StencilCraft catalogs (set CRAFT_I18N_DIR)",
+                keys.len()
+            );
+            return;
+        }
+        for problem in catalog.check_all() {
+            eprintln!("catalog warning: {problem}");
+        }
+        for language in languages()
+            .iter()
+            .filter(|language| language.lang != Lang::EN)
+        {
+            let missing: Vec<_> = keys
+                .iter()
+                .filter(|key| catalog.get(language.lang, "", key).is_none())
+                .collect();
+            eprintln!(
+                "{}: {}/{} keys missing (English fallback): {missing:?}",
+                language.code,
+                missing.len(),
+                keys.len()
+            );
         }
     }
 
