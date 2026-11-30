@@ -4,12 +4,19 @@
 //! of designs (Silhouette's Library, without an account): list, search, open, and save the
 //! current design into it. File › Print opens the page as a PDF in the system viewer.
 
-use craft_theme::TypeRole;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_theme::{ControlSize, TypeRole};
+use craft_ui::bars::{BreadcrumbBar, path_crumbs};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{
+    Bind, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use craft_ui::display::{Divider, Text};
+use craft_ui::layout_components::Row;
+use craft_ui::list::{List, ListRow};
 use craft_ui::sections::Panel;
 use craft_ui::text::TextField;
 use eframe::egui;
+use std::cell::Cell;
 use stencilcraft_doc::library::{Library, LibraryItem};
 use stencilcraft_doc::recovery::{Recovery, RecoveryEntry};
 
@@ -389,26 +396,44 @@ impl StencilApp {
                         });
                     }
                 }
-                ui.horizontal(|ui| {
-                    let _ = Text::new(if folder.is_empty() {
-                        "Library".to_string()
-                    } else {
-                        format!("Library / {folder}")
-                    })
-                    .role(TypeRole::Label)
-                    .show(ui);
+                let mut crumbs = vec![Entry::new(String::new(), "Library")];
+                crumbs.extend(path_crumbs(&folder));
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let path = BreadcrumbBar::new("Library location", &crumbs)
+                        .id_salt("library-path")
+                        .show(ui);
+                    if let Some(folder) = path.picked {
+                        action = Some(LibraryAction::Enter(folder));
+                    }
+                    // Keep the existing one-level Up action alongside direct ancestor links.
                     if !folder.is_empty() && button(ui, "Up", true) {
                         action = Some(LibraryAction::Up);
                     }
                 });
-                for sub in &folders {
-                    ui.horizontal(|ui| {
-                        let name = sub.rsplit('/').next().unwrap_or(sub);
-                        let _ = Text::new(format!("{name}/")).show(ui);
-                        if button(ui, "Open folder", true) {
-                            action = Some(LibraryAction::Enter(sub.clone()));
-                        }
-                    });
+                if !folders.is_empty() {
+                    let picked = Cell::new(None);
+                    let source = craft_behavior::keyed(&folders, |folder: &String| folder.clone());
+                    let _ = List::new("Folders")
+                        .id_salt("library-folders")
+                        .select(SelectMode::None)
+                        .natural_height(true)
+                        .show_items(ui, &source, &mut |key, _| {
+                            let row =
+                                ListRow::new(format!("{}/", key.rsplit('/').next().unwrap_or(key)));
+                            let chosen = key.clone();
+                            let picked = &picked;
+                            row.trailing_field(
+                                Button::new("Open folder").size(ControlSize::Sm),
+                                move |out| {
+                                    if out.clicked() {
+                                        picked.set(Some(chosen));
+                                    }
+                                },
+                            )
+                        });
+                    if let Some(folder) = picked.into_inner() {
+                        action = Some(LibraryAction::Enter(folder));
+                    }
                 }
                 if items.is_empty() && folders.is_empty() {
                     hint(ui, "No designs here yet: save one below.");
@@ -596,6 +621,77 @@ mod tests {
                 .is_empty()
         );
         app.library_action(LibraryAction::Up);
+        assert!(app.stores.folder.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_library_folder_rows_and_breadcrumb_navigate_real_folders() {
+        let dir = std::env::temp_dir().join(format!("sc-lib-navigation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app_in(&dir);
+        let library = app.stores.library.as_ref().unwrap();
+        library.create_folder("Cards").unwrap();
+        library.create_folder("Cards/Birthday").unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx).unwrap();
+        let frame = |app: &mut StencilApp, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 800.0),
+                    )),
+                    time: Some(ctx.input(|input| input.time) + 0.5),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.library_panel(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |app: &mut StencilApp, label: &str, role: egui::accesskit::Role| {
+            for _ in 0..3 {
+                frame(app, vec![]);
+            }
+            let out = frame(app, vec![]);
+            let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+            let bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(label) && node.role() == role)
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("missing library control: {label}"));
+            let at = egui::pos2(
+                ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                ((bounds.y0 + bounds.y1) * 0.5) as f32,
+            );
+            frame(app, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        use egui::accesskit::Role;
+        click(&mut app, "Open folder", Role::Button);
+        assert_eq!(app.stores.folder, "Cards");
+        click(&mut app, "Open folder", Role::Button);
+        assert_eq!(app.stores.folder, "Cards/Birthday");
+        click(&mut app, "Cards", Role::Link);
+        assert_eq!(app.stores.folder, "Cards");
+        click(&mut app, "Library", Role::Link);
         assert!(app.stores.folder.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
