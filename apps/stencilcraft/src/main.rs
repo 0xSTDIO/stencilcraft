@@ -972,6 +972,7 @@ pub enum TopMenuAction {
     SetStyle(CutStyle),
     PlaceText,
     EditText,
+    InsertGlyph(char),
     /// Type › Create Outlines: selected text becomes plain paths.
     TextToOutlines,
     /// Type › Ungroup to Letters: each selected text splits into one text per letter.
@@ -4628,6 +4629,7 @@ impl StencilApp {
                 self.status = "click the page where the text starts".to_string();
             }
             TopMenuAction::EditText => self.edit_selected_text(),
+            TopMenuAction::InsertGlyph(glyph) => self.insert_glyph(&glyph.to_string()),
             TopMenuAction::TextToOutlines => {
                 let ids: Vec<u64> = self.selected_text_ids().collect();
                 if !ids.is_empty() {

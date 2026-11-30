@@ -989,6 +989,13 @@ fn object(app: &StencilApp) -> Vec<MenuEntry<A>> {
 
 fn type_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
     let text = app.selected_text_ids().next().is_some();
+    let can_insert = text || app.text_session.is_some();
+    // A blank text session has no shape to hold whitespace yet.
+    let can_insert_space = text
+        || app
+            .text_session
+            .as_ref()
+            .is_some_and(|session| session.id.is_some());
     vec![
         sub(
             "Font",
@@ -1006,17 +1013,25 @@ fn type_menu(app: &StencilApp) -> Vec<MenuEntry<A>> {
         sub(
             "Insert Special Character",
             vec![
-                todo("Copyright Symbol"),
-                todo("Registered Trademark Symbol"),
-                todo("Bullet"),
+                when("Copyright Symbol", A::InsertGlyph('©'), can_insert),
+                when(
+                    "Registered Trademark Symbol",
+                    A::InsertGlyph('®'),
+                    can_insert,
+                ),
+                when("Bullet", A::InsertGlyph('•'), can_insert),
             ],
         ),
         sub(
             "Insert Whitespace Character",
             vec![
-                todo("Em Space"),
-                todo("En Space"),
-                todo("Nonbreaking Space"),
+                when("Em Space", A::InsertGlyph('\u{2003}'), can_insert_space),
+                when("En Space", A::InsertGlyph('\u{2002}'), can_insert_space),
+                when(
+                    "Nonbreaking Space",
+                    A::InsertGlyph('\u{00a0}'),
+                    can_insert_space,
+                ),
             ],
         ),
         SEP,
