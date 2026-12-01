@@ -780,6 +780,9 @@ struct History {
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
     limit: usize,
+    /// Changes on every edit, undo and redo. A caller that captured it can tell that
+    /// history moved on, e.g. that an undone shape id may now be reused.
+    revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -806,6 +809,7 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             limit,
+            revision: 0,
         }
     }
 
@@ -815,6 +819,7 @@ impl History {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn peek_undo(&self) -> Option<&HistoryEntry> {
@@ -833,6 +838,7 @@ impl History {
             label: previous.label.clone(),
             ..current
         });
+        self.revision = self.revision.wrapping_add(1);
         Some(previous)
     }
 
@@ -844,6 +850,7 @@ impl History {
             label: next.label.clone(),
             ..current
         });
+        self.revision = self.revision.wrapping_add(1);
         Some(next)
     }
 
@@ -865,6 +872,9 @@ pub struct NewShapeStyle {
 /// VectorCraft supplies the actual editing session and reusable geometry commands. StencilCraft
 /// keeps its production document as the stable public model and adapts operations at this boundary.
 pub struct Engine {
+    /// Identifies this engine instance for its whole life, whatever its document holds. A
+    /// document replaced by opening another gets a new engine and so a new id.
+    instance_id: u64,
     pub doc: Document,
     history: History,
     /// The fill and line colours drawn shapes start with (Silhouette's Preferences › Defaults ›
@@ -887,9 +897,27 @@ impl Default for Engine {
     }
 }
 
+/// The next [`Engine::instance_id`].
+static NEXT_ENGINE_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Engine {
+    /// The id of this engine instance: it stays the same while commands edit the document
+    /// and changes when another document replaces it, so a caller can tell that a document
+    /// it saw earlier is gone.
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// A counter that changes whenever the document history changes: an edit, an undo or
+    /// a redo. A caller that captured it can tell that history moved on, e.g. that an
+    /// undone shape id may now be reused.
+    pub fn revision(&self) -> u64 {
+        self.history.revision
+    }
+
     pub fn new(doc: Document) -> Self {
         let mut engine = Self {
+            instance_id: NEXT_ENGINE_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             doc,
             history: History::new(100),
             new_shape_style: NewShapeStyle::default(),
@@ -4186,6 +4214,20 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_keeps_its_instance_id_while_editing_and_a_new_one_differs() {
+        let mut engine = Engine::default();
+        let id = engine.instance_id();
+        let _ = engine.run(Command::ShapeAddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        });
+        assert_eq!(engine.instance_id(), id);
+        assert_ne!(Engine::new(engine.doc.clone()).instance_id(), id);
+    }
+
+    #[test]
     fn drawn_shapes_take_the_default_style_in_their_own_undo_step() {
         let mut engine = Engine {
             new_shape_style: NewShapeStyle {
@@ -5591,6 +5633,27 @@ mod tests {
         assert!(engine.undo());
         assert_eq!(engine.doc.shape_count(), 0);
         assert!(!engine.undo(), "nothing more to undo");
+    }
+
+    #[test]
+    fn revision_changes_on_edit_undo_and_redo() {
+        let mut engine = Engine::default();
+        let start = engine.revision();
+        engine
+            .run(Command::ShapeAddRect {
+                x: 0.0,
+                y: 0.0,
+                width: 5.0,
+                height: 5.0,
+            })
+            .unwrap();
+        let edited = engine.revision();
+        assert_ne!(edited, start, "an edit bumps the revision");
+        assert!(engine.undo());
+        let undone = engine.revision();
+        assert_ne!(undone, edited, "undo bumps the revision");
+        assert!(engine.redo());
+        assert_ne!(engine.revision(), undone, "redo bumps the revision");
     }
 
     #[test]

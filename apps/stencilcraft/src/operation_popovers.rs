@@ -1,0 +1,453 @@
+use crate::rows::TagTarget;
+use crate::{StencilApp, live_number, operations, panels};
+use craft_behavior::Selection;
+use craft_theme::{ControlSize, Srgba};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::display::Text;
+use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::pickers::Select;
+use craft_ui::text::{NumberField, TextField};
+use eframe::egui;
+use stencilcraft_engine::Command;
+use stencilcraft_engine::document::DocumentCommand;
+
+/// The 40 palette colours offered by the operation colour popup.
+const OPERATION_PALETTE: [&str; 40] = [
+    "#000000", "#ffffff", "#7f7f7f", "#c0c0c0", "#ff0000", "#ff8000", "#ffff00", "#80ff00",
+    "#00ff00", "#00ff80", "#00ffff", "#0080ff", "#0000ff", "#8000ff", "#ff00ff", "#ff0080",
+    "#800000", "#804000", "#808000", "#408000", "#008000", "#008040", "#008080", "#004080",
+    "#000080", "#400080", "#800080", "#800040", "#ffcccc", "#ffd9b3", "#ffffcc", "#e6ffcc",
+    "#ccffcc", "#ccffe6", "#ccffff", "#cce6ff", "#ccccff", "#e6ccff", "#ffccff", "#ffcce6",
+];
+
+/// `#rrggbb` of a colour, as the document stores it.
+fn hex_of(color: egui::Color32) -> String {
+    stencilcraft_doc::canvas::format_hex_color([color.r(), color.g(), color.b()])
+}
+
+/// The body both colour popups share: just the 40-colour palette, then `Clear colour`
+/// (operations only) and `Close`. Free-form colour editing (HSB, hex) is not offered
+/// here. Returns `(clear, close)`.
+pub(crate) fn colour_picker_body(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &mut egui::Color32,
+    dirty: &mut bool,
+    clearable: bool,
+) -> (bool, bool) {
+    let _ = Text::new(title.to_owned()).show(ui);
+    let cells: Vec<(craft_ui::runtime::env::Label, Srgba)> = OPERATION_PALETTE
+        .iter()
+        .enumerate()
+        .map(|(index, code)| {
+            let color =
+                stencilcraft_ui_egui::parse_hex_colour(code).unwrap_or(egui::Color32::WHITE);
+            (
+                craft_ui::runtime::env::Label::from(format!("Palette colour {}", index + 1)),
+                Srgba::from(color),
+            )
+        })
+        .collect();
+    let current = OPERATION_PALETTE
+        .iter()
+        .position(|code| stencilcraft_ui_egui::parse_hex_colour(code) == Some(*value));
+    let mut selection = current.map_or_else(Selection::default, |i| {
+        Selection::new(vec![i], Some(i), Some(i))
+    });
+    let table = craft_ui::choice::SwatchTable::new("Palette", &cells)
+        .tips(true)
+        .per_row(8)
+        .wells(true)
+        .activate(craft_ui::contract::ActivateOn::Click)
+        .selection(Bind::bound(&mut selection))
+        .show_all(ui);
+    if let Some(index) = table.selected
+        && let Some(code) = OPERATION_PALETTE.get(index)
+        && let Some(color) = stencilcraft_ui_egui::parse_hex_colour(code)
+    {
+        *value = color;
+        *dirty = true;
+    }
+
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        if clearable
+            && Button::new("Clear colour")
+                .size(ControlSize::Sm)
+                .show(ui)
+                .clicked()
+        {
+            clear = true;
+        }
+    });
+    let close = Button::new("Close")
+        .size(ControlSize::Sm)
+        .show(ui)
+        .clicked();
+    (clear, close)
+}
+
+impl StencilApp {
+    /// The operation-tag overflow menu on a geometry row: remove membership,
+    /// toggle visibility, select members (D-09).
+    pub(crate) fn tag_overflow_popup(&mut self, ui: &mut egui::Ui) {
+        use stencilcraft_ui_egui::layers;
+        let Some((shape, target, anchor)) = self.tag_popup.clone() else {
+            return;
+        };
+        let mut open = self.tag_popup_open;
+        #[derive(Clone, Copy, PartialEq)]
+        enum TagAction {
+            Remove(u64),
+            ToggleVisible(u64),
+            SelectMembers(u64),
+        }
+        let actions_for = |op: &stencilcraft_doc::Operation| -> Vec<(String, TagAction)> {
+            let name = &op.name;
+            vec![
+                (
+                    format!("Remove #{shape} from {name}"),
+                    TagAction::Remove(op.id),
+                ),
+                (
+                    format!("{} {name}", if op.visible { "Hide" } else { "Show" }),
+                    TagAction::ToggleVisible(op.id),
+                ),
+                (
+                    format!("Select members of {name}"),
+                    TagAction::SelectMembers(op.id),
+                ),
+            ]
+        };
+        let doc = &self.engine.doc;
+        let tags = layers::operation_tags(doc, shape);
+        // A pill opens its own operation's actions; the overflow button lists one
+        // submenu per operation after the first three.
+        let groups: Vec<(String, Vec<(String, TagAction)>)> = match target {
+            TagTarget::Operation(op_id) => doc
+                .operations
+                .iter()
+                .find(|op| op.id == op_id)
+                .map(|op| vec![(op.name.clone(), actions_for(op))])
+                .unwrap_or_default(),
+            TagTarget::Overflow => tags
+                .iter()
+                .filter_map(|i| doc.operations.get(*i))
+                .skip(3)
+                .map(|op| (op.name.clone(), actions_for(op)))
+                .collect(),
+        };
+        let mut chosen = None;
+        let _ = Menu::new("Operation tags")
+            .opened_by(&anchor, Trigger::Press)
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| {
+                for (name, entries) in &groups {
+                    if target == TagTarget::Overflow {
+                        let _ = Menu::submenu_row(ui, name.clone(), |ui, _| {
+                            for (label, action) in entries {
+                                if MenuItem::new(label.clone()).show(ui).ran {
+                                    chosen = Some(*action);
+                                }
+                            }
+                        });
+                    } else {
+                        for (label, action) in entries {
+                            if MenuItem::new(label.clone()).show(ui).ran {
+                                chosen = Some(*action);
+                            }
+                        }
+                    }
+                }
+            });
+        if let Some(action) = chosen {
+            match action {
+                TagAction::Remove(op_id) => {
+                    self.run_command(Command::Document(DocumentCommand::OperationRemoveMembers {
+                        id: op_id,
+                        ids: vec![shape],
+                    }));
+                }
+                TagAction::ToggleVisible(op_id) => {
+                    let visible = self
+                        .engine
+                        .doc
+                        .operations
+                        .iter()
+                        .find(|op| op.id == op_id)
+                        .is_some_and(|op| !op.visible);
+                    self.run_command(Command::Document(DocumentCommand::OperationSetVisible {
+                        id: op_id,
+                        visible,
+                    }));
+                }
+                TagAction::SelectMembers(op_id) => {
+                    self.select_operation_members(op_id);
+                }
+            }
+            self.tag_popup = None;
+        } else if open {
+            self.tag_popup = Some((shape, target, anchor));
+        } else {
+            self.tag_popup = None;
+        }
+    }
+
+    /// The rename popover: one text field. Enter or `Rename` commits; an empty
+    /// name is rejected and the popover stays open.
+    pub(crate) fn operation_rename_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.op_rename.clone() else {
+            return;
+        };
+        if !self.engine.doc.operations.iter().any(|op| op.id == id) {
+            self.op_rename = None;
+            return;
+        }
+        let mut open = self.op_rename_open;
+        let mut text = std::mem::take(&mut self.op_rename_text);
+        let mut commit = false;
+        let mut cancel = false;
+        let _ = craft_ui::popover::Popover::new("Rename operation", Bind::bound(&mut open))
+            .opened_by(&anchor)
+            .show(ui, |ui, _| {
+                let field = TextField::new("Operation name", Bind::bound(&mut text))
+                    .id_salt("operation-rename-name")
+                    .show(ui);
+                if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    commit = true;
+                }
+                ui.horizontal(|ui| {
+                    if Button::new("Rename")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .clicked()
+                    {
+                        commit = true;
+                    }
+                    if Button::new("Cancel")
+                        .size(ControlSize::Sm)
+                        .show(ui)
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+        if commit {
+            let name = text.trim().to_string();
+            if name.is_empty() {
+                self.op_rename_text = text;
+                self.op_rename = Some((id, anchor));
+                return;
+            }
+            self.run_command(Command::Document(DocumentCommand::OperationRename {
+                id,
+                name,
+            }));
+            self.op_rename = None;
+        } else if cancel || !open {
+            self.op_rename = None;
+        } else {
+            self.op_rename_text = text;
+            self.op_rename_open = open;
+            self.op_rename = Some((id, anchor));
+        }
+    }
+
+    pub(crate) fn operation_settings_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.op_settings.clone() else {
+            return;
+        };
+        let Some(op) = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .cloned()
+        else {
+            self.op_settings = None;
+            return;
+        };
+        let mut open = self.op_settings_open;
+
+        let mut close = false;
+        let mut kind = op.kind;
+        let mut settings = op.settings.clone();
+        let kind_entries: Vec<Entry<stencilcraft_doc::OperationKind>> =
+            operations::OperationPreset::ALL
+                .iter()
+                .map(|preset| Entry::new(preset.kind(), preset.label()))
+                .collect();
+        let _ = craft_ui::popover::Popover::new("Operation settings", Bind::bound(&mut open))
+            .opened_by(&anchor)
+            .show(ui, |ui, _| {
+                let _ = Select::new("Kind", Bind::bound(&mut kind), &kind_entries).show(ui);
+                let number = |ui: &mut egui::Ui,
+                              label: &str,
+                              value: &mut f64,
+                              range: std::ops::RangeInclusive<f64>,
+                              unit: &str| {
+                    let _ = Text::new(label.to_owned()).show(ui);
+                    let (shown, range, unit, per) = panels::in_display(*value, range, unit);
+                    let edit = NumberField::new(label.to_owned(), Bind::given(Some(shown)))
+                        .id_salt(label.to_owned())
+                        .range(range)
+                        .max_decimals(3)
+                        .unit(panels::unit_text(unit))
+                        .show(ui);
+                    if let Some(v) = live_number(&edit.events) {
+                        *value = v / per;
+                    }
+                };
+                ui.horizontal(|ui| number(ui, "Power", &mut settings.power, 0.0..=100.0, "{n}%"));
+                ui.horizontal(|ui| {
+                    number(
+                        ui,
+                        "Speed",
+                        &mut settings.speed_mm_per_min,
+                        0.0..=100_000.0,
+                        "{n} mm/min",
+                    )
+                });
+                ui.horizontal(|ui| {
+                    let _ = Text::new("Passes").show(ui);
+                    let mut passes = settings.passes as f64;
+                    let edit = NumberField::new("Passes", Bind::given(Some(passes)))
+                        .range(1.0..=100.0)
+                        .max_decimals(0)
+                        .show(ui);
+                    if let Some(v) = live_number(&edit.events) {
+                        passes = v;
+                        settings.passes = passes.round().max(1.0) as u32;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    number(
+                        ui,
+                        "Focus",
+                        &mut settings.focus_mm,
+                        -100.0..=100.0,
+                        "{n} mm",
+                    )
+                });
+                ui.horizontal(|ui| number(ui, "Kerf", &mut settings.kerf_mm, 0.0..=10.0, "{n} mm"));
+                if Button::new("Close")
+                    .size(ControlSize::Sm)
+                    .show(ui)
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+
+        if kind != op.kind {
+            // Follows the kind with its name while the name is still the old
+            // kind's default; a custom name is kept.
+            self.set_operation_kind(id, kind);
+        }
+        if settings != op.settings {
+            self.run_command(Command::Document(DocumentCommand::OperationSetSettings {
+                id,
+                settings,
+            }));
+        }
+        if open && !close {
+            self.op_settings = Some((id, anchor));
+        } else {
+            self.op_settings = None;
+        }
+    }
+
+    /// The colour-picker popup for an operation row (UI-05); the picked colour
+    /// is canonicalised and dispatched as OperationSetColor when it closes.
+    pub(crate) fn operation_color_popup(&mut self, ui: &mut egui::Ui) {
+        let Some((id, anchor)) = self.color_popup.clone() else {
+            return;
+        };
+        if self
+            .color_popup_engine
+            .is_some_and(|engine| engine != self.engine.instance_id())
+        {
+            // The document the draft was opened on is gone: discard it rather than
+            // recolour a same-numbered operation in the replacement document.
+            self.color_popup = None;
+            self.color_popup_open = false;
+            self.color_popup_dirty = false;
+            self.color_popup_engine = None;
+            return;
+        }
+        let Some(name) = self
+            .engine
+            .doc
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .map(|op| op.name.clone())
+        else {
+            self.color_popup = None;
+            return;
+        };
+        let mut open = self.color_popup_open;
+        let mut value = self.color_popup_value;
+        let mut dirty = self.color_popup_dirty;
+        let mut clear = false;
+        let mut close = false;
+        let _ = craft_ui::popover::Popover::new("Operation colour", Bind::bound(&mut open))
+            .opened_by(&anchor)
+            .show(ui, |ui, _| {
+                (clear, close) = colour_picker_body(
+                    ui,
+                    &format!("Colour of {name}"),
+                    &mut value,
+                    &mut dirty,
+                    true,
+                );
+            });
+        self.color_popup_value = value;
+        self.color_popup_dirty = dirty;
+        self.color_popup_open = open;
+        if clear {
+            // Choosing a colour of its own ends the link, which would otherwise show the
+            // profile's colour instead.
+            self.detached_ops.insert(id);
+            self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+                id,
+                color: None,
+            }));
+            self.color_popup = None;
+            self.color_popup_engine = None;
+        } else if open && !close {
+            self.color_popup = Some((id, anchor));
+        } else {
+            if self.color_popup_dirty {
+                self.commit_operation_colour(id);
+            }
+            self.color_popup = None;
+        }
+    }
+
+    /// Write the working colour into operation `id`. A colour of its own ends the link,
+    /// which would otherwise show the profile's colour instead.
+    pub(crate) fn commit_operation_colour(&mut self, id: u64) {
+        if self
+            .color_popup_engine
+            .is_some_and(|engine| engine != self.engine.instance_id())
+        {
+            // The draft belongs to a document that is gone: discard it, never commit it
+            // onto the replacement document's same-numbered operation.
+            self.color_popup_dirty = false;
+            self.color_popup_engine = None;
+            return;
+        }
+        self.detached_ops.insert(id);
+        let hex = hex_of(self.color_popup_value);
+        self.run_command(Command::Document(DocumentCommand::OperationSetColor {
+            id,
+            color: Some(hex),
+        }));
+        self.color_popup_dirty = false;
+        self.color_popup_engine = None;
+    }
+}

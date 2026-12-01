@@ -99,6 +99,12 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-11-30 — UI structure: the Geometry, Operations and Profiles UI code moved out of
+  `apps/stencilcraft/src/main.rs` into feature modules (`rows`, `operation_actions`, `bulk`,
+  `geometry_panel`, `operations_panel`, `profiles_panel`, `operation_popovers`,
+  `profile_popovers`, `ui_e2e`) with no behaviour change; ADR 0002 added; baseline failures
+  unchanged (4 Gherkin scenarios). Later phases (3, 5, 6) branch from the UI port branch only
+  after this decomposition is complete, because their plans cite the new module files.
 - 2026-11-29 — Help: added a read-only design-file compatibility reference naming vendor
   families and distinguishing supported file interchange from unverified device integration.
 - 2026-11-15 — Agent surface: JSON-RPC envelopes and bounded line reads use `craft-jsonrpc`;

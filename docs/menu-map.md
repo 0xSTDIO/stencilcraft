@@ -268,6 +268,9 @@ Silhouette users expect every right-column panel to be listed here.
 | Stipple / Sketch | — | SS | missing | *proposed `shapes.hatch-fill`* |
 | Print & Cut (Registration Marks) | Ctrl+F3 | SS | partial (marks toggle, export) | app: `print-cut` |
 | Layers | — | SS Designer/DS/AI | partial (per-object eye and lock) | `layer.add/remove/set-visible`, `shapes.set-hidden/-locked` |
+| Geometry | — | ours | have (shapes and groups tree; reopens a closed panel) | app |
+| Operations | — | ours | have (passes, members, reorder; reopens a closed panel) | `operation.*` |
+| Profiles | — | ours | have (operation presets library; reopens a closed panel) | app |
 | Point Editing | — | SS | have (double-click to edit; delete, break, corner/smooth, flat/curve, simplify, node count) | `path.*`, `shape.set-path`, `query.node-count` |
 | Pathfinder | — | AI/VC | have (Object › Pathfinder) | `shape.pathfinder` |
 | Align | — | AI/VC | have (Object › Align) | `shapes.align` |

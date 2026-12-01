@@ -50,10 +50,15 @@ pub fn test_cut_document(board: (f64, f64)) -> Option<Document> {
 }
 
 impl StencilApp {
-    /// Queue `action` and show the Send tab, which runs it.
+    /// Queue `action` and show the Send tab, which runs it. If the Send tab cannot be
+    /// shown the queued action is dropped, so it never runs from a later, unrelated open.
     pub fn queue_machine_action(&mut self, action: MachineAction) {
         self.machine_action = Some(action);
-        self.send_mode = true;
+        if !self.show_send() {
+            self.machine_action = None;
+            self.status =
+                "the Send tab could not be shown; the machine action was cancelled".to_string();
+        }
     }
 
     /// Whether a cutter is chosen in the Send tab.

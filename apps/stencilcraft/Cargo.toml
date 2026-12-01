@@ -58,6 +58,7 @@ winresource = "0.1"
 [dev-dependencies]
 # A font built in code for the font-file test (no font file in this repository).
 vectorcraft-text = { workspace = true, features = ["test-fonts"] }
+egui_kittest = { version = "0.37", features = ["eframe"] }
 
 [features]
 default = ["usb", "bluetooth"]

@@ -112,6 +112,7 @@ impl StencilApp {
         self.engine = stencilcraft_engine::Engine::new(doc);
         self.saved_document = stencilcraft_doc::Document::default();
         self.set_selection([]);
+        self.reset_geo_state();
         self.open_path = None;
         self.view_initialized = false;
         self.last_board = None;

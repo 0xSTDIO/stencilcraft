@@ -3,14 +3,30 @@
 //! app's own fields; the others wait in their tab as a [`DocSlot`]. Shown with the
 //! framework's [`DocumentTabs`].
 
+use std::collections::BTreeSet;
+
+use craft_behavior::Selection;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use eframe::egui;
 
+use crate::rows::{GeoKey, OpKey};
 use crate::{StencilApp, new_doc};
 
 /// The most documents open at once.
 pub const MAX_TABS: usize = 32;
+
+/// The Geometry tree state that belongs to one document: the groups left expanded, the
+/// group entered with a double-click, and the exact row selection. Kept with the document so
+/// switching back to a tab restores it exactly instead of widening a child to its group.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GeoState {
+    selection: Selection<GeoKey>,
+    op_selection: Selection<OpKey>,
+    synced: Vec<u64>,
+    open_groups: BTreeSet<u64>,
+    entered: Option<u64>,
+}
 
 /// A document waiting in a background tab.
 pub struct DocSlot {
@@ -20,6 +36,7 @@ pub struct DocSlot {
     open_path: Option<String>,
     mat: stencilcraft_machine::Mat,
     selected: Vec<u64>,
+    geo: GeoState,
     view: stencilcraft_ui_egui::View,
     view_initialized: bool,
     last_board: Option<(f64, f64)>,
@@ -108,12 +125,35 @@ impl StencilApp {
             open_path: self.open_path.take(),
             mat: self.mat,
             selected: self.selected_shapes.clone(),
+            geo: self.take_geo_state(),
             view: self.view,
             view_initialized: self.view_initialized,
             last_board: self.last_board,
         };
         self.set_selection([]);
+        // The operation selection went into the slot with the rest of the tab state.
+        self.op_selection = Selection::default();
         slot
+    }
+
+    /// Move the Geometry tree state into a tab slot, leaving the live one blank.
+    fn take_geo_state(&mut self) -> GeoState {
+        GeoState {
+            selection: std::mem::take(&mut self.geo_selection),
+            op_selection: std::mem::take(&mut self.op_selection),
+            synced: std::mem::take(&mut self.geo_synced),
+            open_groups: std::mem::take(&mut self.open_geo_groups),
+            entered: self.entered_group.take(),
+        }
+    }
+
+    /// Start a document with no Geometry tree or operation selection carried over.
+    pub(crate) fn reset_geo_state(&mut self) {
+        self.geo_selection = Selection::default();
+        self.op_selection = Selection::default();
+        self.geo_synced.clear();
+        self.open_geo_groups.clear();
+        self.entered_group = None;
     }
 
     fn install(&mut self, slot: DocSlot) {
@@ -126,7 +166,14 @@ impl StencilApp {
         self.view = slot.view;
         self.view_initialized = slot.view_initialized;
         self.last_board = slot.last_board;
-        self.set_selection(slot.selected);
+        self.geo_selection = slot.geo.selection;
+        self.op_selection = slot.geo.op_selection;
+        self.geo_synced = slot.geo.synced;
+        self.open_geo_groups = slot.geo.open_groups;
+        self.entered_group = slot.geo.entered;
+        // Restore the shapes exactly: a child selected in the tree must not widen to its
+        // group when its tab comes back.
+        self.select_exact(slot.selected);
     }
 
     /// Show tab `id`'s document.
@@ -147,6 +194,8 @@ impl StencilApp {
         }
         self.tabs.active = id;
         self.install(slot);
+        // A highlight points at an operation id in the previous document.
+        self.operation_highlight = None;
     }
 
     /// A new tab with a blank document, shown. `false` when the tab limit is reached.
@@ -397,6 +446,7 @@ impl StencilApp {
 mod tests {
     use super::*;
     use stencilcraft_engine::Command;
+    use stencilcraft_engine::document::DocumentCommand;
 
     fn add_rect(app: &mut StencilApp) {
         app.run_command(Command::ShapeAddRect {
@@ -480,5 +530,145 @@ mod tests {
             app.open_blank_tab();
         }
         assert_eq!(app.tabs.entries.len(), MAX_TABS);
+    }
+
+    #[test]
+    fn a_tab_keeps_an_exact_child_selection_in_the_geometry_tree() {
+        let mut app = StencilApp::new(None);
+        add_rect(&mut app);
+        add_rect(&mut app);
+        app.run_command(Command::Document(DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "G".to_string(),
+        }));
+        let group = app.engine.doc.groups[0].id;
+        let first = app.tabs.active;
+        // Select one child through the tree, not the whole group.
+        app.select_exact([1]);
+        app.geo_selection = Selection::new(
+            vec![GeoKey::Shape(1)],
+            Some(GeoKey::Shape(1)),
+            Some(GeoKey::Shape(1)),
+        );
+        app.geo_synced = vec![1];
+        app.open_geo_groups.insert(group);
+
+        assert!(app.tab_for_new_document());
+        let second = app.tabs.active;
+        assert_ne!(first, second);
+        app.switch_tab(first);
+
+        assert_eq!(
+            app.selected_shapes,
+            vec![1],
+            "a child selection must not widen to its group when its tab returns"
+        );
+        assert_eq!(app.geo_selection.items, vec![GeoKey::Shape(1)]);
+        assert_eq!(
+            app.geo_synced,
+            vec![1],
+            "the tree is not resynced to the group"
+        );
+    }
+
+    #[test]
+    fn geometry_tree_state_is_scoped_to_its_tab() {
+        let mut app = StencilApp::new(None);
+        add_rect(&mut app);
+        add_rect(&mut app);
+        app.run_command(Command::Document(DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "First".to_string(),
+        }));
+        let group = app.engine.doc.groups[0].id;
+        let first = app.tabs.active;
+        app.entered_group = Some(group);
+        app.open_geo_groups.insert(group);
+        app.select_exact([1]);
+        app.geo_selection = Selection::new(
+            vec![GeoKey::Shape(1)],
+            Some(GeoKey::Shape(1)),
+            Some(GeoKey::Shape(1)),
+        );
+        app.geo_synced = vec![1];
+
+        // A second tab starts with its own state: nothing carries over.
+        assert!(app.tab_for_new_document());
+        let second = app.tabs.active;
+        assert_ne!(first, second);
+        assert_eq!(app.entered_group, None);
+        assert!(app.open_geo_groups.is_empty());
+        assert!(app.geo_selection.items.is_empty());
+
+        // Rebuild a document with the same ids, so a leak would match by accident.
+        add_rect(&mut app);
+        add_rect(&mut app);
+        app.run_command(Command::Document(DocumentCommand::GroupCreate {
+            ids: vec![1, 2],
+            groups: Vec::new(),
+            name: "Second".to_string(),
+        }));
+        let other_group = app.engine.doc.groups[0].id;
+        assert_eq!(other_group, group, "both documents reuse group id {group}");
+        assert_eq!(
+            app.entered_group, None,
+            "the second tab must not enter the first tab's group"
+        );
+
+        app.switch_tab(first);
+        assert_eq!(app.entered_group, Some(group));
+        assert!(app.open_geo_groups.contains(&group));
+        assert_eq!(app.geo_selection.items, vec![GeoKey::Shape(1)]);
+        assert_eq!(app.selected_shapes, vec![1]);
+    }
+
+    #[test]
+    fn operation_selection_is_scoped_to_its_tab() {
+        let mut app = StencilApp::new(None);
+        add_rect(&mut app);
+        app.run_command(Command::Document(DocumentCommand::OperationCreate {
+            name: "second".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: None,
+            icon: None,
+            members: vec![1],
+        }));
+        let first = app.tabs.active;
+        let first_op = app.engine.doc.operations.last().map_or(0, |op| op.id);
+        app.op_selection = Selection::new(
+            vec![OpKey::Op(first_op)],
+            Some(OpKey::Op(first_op)),
+            Some(OpKey::Op(first_op)),
+        );
+
+        // A second tab starts with its own, empty operation selection.
+        assert!(app.tab_for_new_document());
+        let second = app.tabs.active;
+        assert_ne!(first, second);
+        assert!(
+            app.op_selection.items.is_empty(),
+            "a new tab starts with no operation selection"
+        );
+
+        // Select a different operation id in the second tab, so a leak would show.
+        add_rect(&mut app);
+        let second_op = app.engine.doc.operations[0].id;
+        assert_ne!(second_op, first_op, "the tabs use different operation ids");
+        app.op_selection = Selection::new(
+            vec![OpKey::Op(second_op)],
+            Some(OpKey::Op(second_op)),
+            Some(OpKey::Op(second_op)),
+        );
+
+        app.switch_tab(first);
+        assert_eq!(
+            app.op_selection.items,
+            vec![OpKey::Op(first_op)],
+            "the first tab's operation selection came back"
+        );
+        assert_eq!(app.op_selection.lead, Some(OpKey::Op(first_op)));
     }
 }

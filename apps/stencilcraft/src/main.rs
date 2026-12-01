@@ -18,17 +18,14 @@ use craft_theme::{ControlSize, TypeRole, Variant};
 use craft_ui::bars::{AlignAction, Bar, BarKind, BarTool, StatusMessage};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{
-    CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _,
-    ShowContainer as _, ToggleColumn,
-};
+use craft_ui::contract::{Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::{Divider, Shade, Text};
-use craft_ui::list::{List, ListRow, RowInk, ToggleCell};
+use craft_ui::menu::Menu;
 use craft_ui::patterns::panels::Inspector;
 use craft_ui::pickers::{ReferencePoint, Select};
 use craft_ui::primitives::IconSpec;
 use craft_ui::rails::{LastUsed, RailTool, ToolSlot};
-use craft_ui::sections::{FooterAction, FooterBar, Panel, Section};
+use craft_ui::sections::{Panel, Section};
 use craft_ui::text::{NumberField, TextField};
 use craft_ui::value_drag::{Slider, SliderScale};
 use panels::LocaleNumbers;
@@ -57,6 +54,7 @@ mod actions;
 mod arc_draw;
 mod build_channel;
 mod build_flavor;
+mod bulk;
 mod click_draw;
 mod colour_panels;
 mod control;
@@ -68,6 +66,7 @@ mod erase_colour;
 mod file_menu;
 mod framework;
 mod freehand;
+mod geometry_panel;
 mod glyph_source;
 mod graphic_styles;
 mod home;
@@ -75,10 +74,18 @@ mod i18n;
 mod launch_profile;
 mod measure_tool;
 mod nightly_session;
+mod operation_actions;
+mod operation_popovers;
+mod operations_panel;
 mod print_preview;
 mod profile;
+mod profile_popovers;
 mod profile_root;
+mod profiles_panel;
 mod selection_menu;
+use bulk::{PendingBulk, SimilarBy};
+mod rows;
+use rows::{GeoKey, Highlight, OpKey, TagTarget};
 mod spelling;
 
 /// The menu bar (Silhouette Studio order plus Illustrator-grade items; docs/menu-map.md).
@@ -90,6 +97,7 @@ mod machine_menu;
 mod misc_panels;
 mod new_doc;
 mod object_menu;
+mod operations;
 
 /// Silhouette-style Transform, Replicate, Offset, Modify and Point Editing panels.
 mod page_setup;
@@ -210,10 +218,42 @@ pub struct UserPrefs {
     /// UI language preference (`"auto"` matches the system locale; otherwise a BCP 47 tag).
     #[serde(default = "default_language")]
     pub language: String,
+    /// Modifier that opens the operation popup on the Add Layer button (D-02).
+    pub op_popup_modifier: OpPopupModifier,
+    /// Import source styling as operation layers instead of keeping geometry untouched
+    /// with non-binding hints (ADR 0001, GEO-03; default false).
+    pub import_legacy_style_operations: bool,
+    /// Bulk "new operation" actions over more shapes than this ask first
+    /// ("Create N operations? Continue?") (D-07; default 10).
+    pub bulk_confirm_threshold: u32,
+    /// Operation profiles (OP-03), shared across documents. An operation is
+    /// linked to a profile when its kind and settings match it.
+    pub profiles: Vec<operations::Profile>,
 }
 
 fn default_language() -> String {
     i18n::SYSTEM.to_string()
+}
+
+/// The keyboard modifier that turns an Add Layer click into the operation popup (D-02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OpPopupModifier {
+    #[default]
+    Shift,
+    Alt,
+    Control,
+    Command,
+}
+
+impl OpPopupModifier {
+    pub fn held(self, modifiers: egui::Modifiers) -> bool {
+        match self {
+            Self::Shift => modifiers.shift,
+            Self::Alt => modifiers.alt,
+            Self::Control => modifiers.ctrl,
+            Self::Command => modifiers.command,
+        }
+    }
 }
 
 impl Default for UserPrefs {
@@ -269,6 +309,13 @@ impl Default for UserPrefs {
             recent_new: Vec::new(),
             saved_new: Vec::new(),
             language: default_language(),
+            op_popup_modifier: OpPopupModifier::default(),
+            import_legacy_style_operations: false,
+            bulk_confirm_threshold: 10,
+            profiles: operations::BASE_PROFILES
+                .iter()
+                .map(|(id, kind, name, color)| operations::Profile::new(*id, *name, *kind, *color))
+                .collect(),
         }
     }
 }
@@ -1114,47 +1161,6 @@ fn apply_edit<T: Clone>(
     changed
 }
 
-/// The eye column of the Layers panel's lists.
-const EYE_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("eye");
-/// The lock column of the Layers panel's lists.
-const LOCK_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("lock");
-/// The name column of the Layers panel's lists.
-const NAME_COLUMN: craft_behavior::ColumnKey = craft_behavior::ColumnKey::new("name");
-
-/// A Layers panel list's columns: the eye and the lock toggles, then the name (the old rows' order).
-fn toggle_columns() -> Vec<ColumnSpec> {
-    vec![
-        ColumnSpec::toggle(EYE_COLUMN, "Visibility", ToggleColumn::default()),
-        ColumnSpec::toggle(LOCK_COLUMN, "Lock", ToggleColumn::default()),
-        ColumnSpec::new(NAME_COLUMN, "Name", craft_behavior::ColumnWidth::fill(1.0)),
-    ]
-}
-
-/// The toggle cells a list committed or set this pass: item, column and the new state (the old rows'
-/// `RowEvent::Toggle` Commit and Set).
-fn toggle_commits<K: Clone>(
-    events: &[CollectionEvent<K, craft_ui::list::RowEvent>],
-) -> Vec<(K, craft_behavior::ColumnKey, bool)> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            CollectionEvent::Toggle(
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. },
-            ) => Some((after.key.clone(), after.column.clone(), after.on)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A Layers panel footer button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LayerFooter {
-    Add,
-    Delete,
-    /// Move the layer at the first index to the second.
-    Move(usize, usize),
-}
-
 /// The value a number field's events propose this pass (Update, Commit or Set), as the old field's
 /// `event.value()`; `None` for an empty or non-finite one.
 fn live_number(events: &craft_behavior::EditEvents<Option<f64>>) -> Option<f64> {
@@ -1478,7 +1484,10 @@ pub enum WorkspacePanel {
     Canvas,
     Tools,
     Inspector,
+    Geometry,
+    Operations,
     Layers,
+    Profiles,
     Transform,
     Replicate,
     Offset,
@@ -1568,7 +1577,10 @@ impl DockPanels<WorkspacePanel> for WorkspaceContent<'_> {
             WorkspacePanel::Canvas => self.app.canvas_body(ui),
             WorkspacePanel::Tools => self.app.tools_panel(ui),
             WorkspacePanel::Inspector => self.app.inspector_panel(ui),
+            WorkspacePanel::Geometry => self.app.geometry_panel(ui),
+            WorkspacePanel::Operations => self.app.operations_panel(ui),
             WorkspacePanel::Layers => self.app.layers_panel(ui),
+            WorkspacePanel::Profiles => self.app.profiles_panel(ui),
             WorkspacePanel::Transform => self.app.transform_panel(ui),
             WorkspacePanel::Replicate => self.app.replicate_panel(ui),
             WorkspacePanel::Offset => self.app.offset_panel(ui),
@@ -1604,7 +1616,10 @@ fn panel_label(panel: WorkspacePanel) -> &'static str {
         WorkspacePanel::Canvas => "Canvas",
         WorkspacePanel::Tools => "Tools",
         WorkspacePanel::Inspector => "Properties",
+        WorkspacePanel::Geometry => "Geometry",
+        WorkspacePanel::Operations => "Operations",
         WorkspacePanel::Layers => "Layers",
+        WorkspacePanel::Profiles => "Profiles",
         WorkspacePanel::Transform => "Transform",
         WorkspacePanel::Replicate => "Replicate",
         WorkspacePanel::Offset => "Offset",
@@ -1688,6 +1703,71 @@ pub struct StencilApp {
     pub selected_shape: Option<u64>,
     pub selected_shapes: Vec<u64>,
     pub selected_layer: Option<usize>,
+    /// Which geometry-tree groups are expanded (group ids plus the Unassigned sentinel).
+    pub open_geo_groups: std::collections::BTreeSet<u64>,
+    /// The group the geometry panel is entered into (double-click), if any.
+    pub entered_group: Option<u64>,
+    /// The geometry tree's selection.
+    pub geo_selection: Selection<GeoKey>,
+    /// The shape selection the Geometry tree last matched: when `selected_shapes`
+    /// differs (a click on the canvas, a box select), the tree follows it.
+    pub geo_synced: Vec<u64>,
+    /// The operations list's selection.
+    pub op_selection: Selection<OpKey>,
+    /// What is highlighted on the canvas by a double-click: an operation's members or
+    /// one member shape. A non-operable, dotted overlay, never a selection.
+    /// A separate overlay: it never changes `selected_shapes`.
+    pub operation_highlight: Option<Highlight>,
+    /// Operation ids whose member rows are expanded.
+    pub open_ops: std::collections::BTreeSet<u64>,
+    /// Operation ids explicitly unlinked from a matching profile (OP-03).
+    /// Links are derived from kind+settings; this detach marker is session-only.
+    pub detached_ops: std::collections::BTreeSet<u64>,
+    /// A profile application waiting for its differing-settings confirm (OP-03).
+    pub pending_profile_link: Option<usize>,
+    /// Whether the profile-link confirm dialog is open.
+    pub profile_link_dialog_open: bool,
+    /// The open profile-settings popup: the profile index and its anchor (OP-03).
+    pub profile_edit: Option<(usize, egui::Response)>,
+    /// One-frame open command for the profile-settings popup.
+    pub profile_edit_open: bool,
+    /// The open profile colour popup: the profile index and its anchor.
+    pub profile_color_popup: Option<(usize, egui::Response)>,
+    /// The operation settings popover: the operation id and its anchor.
+    pub op_settings: Option<(u64, egui::Response)>,
+    /// One-frame open command for the settings popover.
+    pub op_settings_open: bool,
+    /// The rename popover: the operation id and its anchor.
+    pub op_rename: Option<(u64, egui::Response)>,
+    /// The rename popover stays open until it closes itself.
+    pub op_rename_open: bool,
+    /// The name being typed in the rename popover.
+    pub op_rename_text: String,
+    /// A bulk action waiting for its confirm gate (D-07).
+    pub pending_bulk: Option<PendingBulk>,
+    /// Whether the bulk confirm dialog is open.
+    pub bulk_dialog_open: bool,
+    /// The inspector's "Add to operation" dialog (OP-07).
+    pub assign_dialog: bool,
+    /// The open tag-overflow popup: the shape row and the anchor it hangs from.
+    pub tag_popup: Option<(u64, TagTarget, egui::Response)>,
+    /// One-frame open command for the tag popup.
+    pub tag_popup_open: bool,
+    /// Shapes the hammer was clicked for, dispatched after the UI pass.
+    pub pending_hammer: Option<Vec<u64>>,
+    /// The open colour-picker popup (UI-05): the operation id it targets and the anchor.
+    pub color_popup: Option<(u64, egui::Response)>,
+    /// The engine the open operation-colour popup was opened on; a replaced document
+    /// discards the draft instead of recolouring its same-numbered operation.
+    pub color_popup_engine: Option<u64>,
+    /// Working colour while the colour popup is open; committed on close when dirty.
+    pub color_popup_value: egui::Color32,
+    /// Whether the working colour changed since the popup opened.
+    pub color_popup_dirty: bool,
+    /// The colour popups stay open until they close themselves.
+    pub color_popup_open: bool,
+    pub profile_color_open: bool,
+    pub text_dialog: bool,
     /// File › Quit was chosen; the next frame closes the window.
     pub quit_requested: bool,
     /// File › New's dialog.
@@ -1983,7 +2063,9 @@ fn workspace_with(strip: Vec<WorkspacePanel>) -> Arc<Workspace<WorkspacePanel>> 
             DockEdge::End,
             vec![
                 Column::new(vec![
-                    Group::new(vec![WorkspacePanel::Inspector, WorkspacePanel::Layers], 0),
+                    Group::new(vec![WorkspacePanel::Inspector, WorkspacePanel::Geometry], 1),
+                    Group::new(vec![WorkspacePanel::Operations], 0),
+                    Group::new(vec![WorkspacePanel::Profiles], 0),
                     // Silhouette's right-hand panel strip.
                     Group::new(strip, 0),
                 ])
@@ -2054,6 +2136,37 @@ impl StencilApp {
             selected_shape: None,
             selected_shapes: Vec::new(),
             selected_layer: Some(0),
+            open_geo_groups: Default::default(),
+            entered_group: None,
+            geo_selection: Selection::default(),
+            geo_synced: Vec::new(),
+            op_selection: Selection::default(),
+            operation_highlight: None,
+            open_ops: Default::default(),
+            detached_ops: Default::default(),
+            pending_profile_link: None,
+            profile_link_dialog_open: false,
+            profile_edit: None,
+            profile_edit_open: false,
+            profile_color_popup: None,
+            op_settings: None,
+            op_settings_open: false,
+            op_rename: None,
+            op_rename_open: false,
+            op_rename_text: String::new(),
+            pending_bulk: None,
+            bulk_dialog_open: false,
+            assign_dialog: false,
+            tag_popup: None,
+            tag_popup_open: false,
+            pending_hammer: None,
+            color_popup: None,
+            color_popup_engine: None,
+            color_popup_value: egui::Color32::WHITE,
+            color_popup_dirty: false,
+            color_popup_open: false,
+            profile_color_open: false,
+            text_dialog: false,
             quit_requested: false,
             new_doc: new_doc::NewDocState::default(),
             saved_document,
@@ -2225,6 +2338,7 @@ impl StencilApp {
         if succeeded {
             if replaces {
                 self.set_selection([]);
+                self.reset_geo_state();
                 self.view_initialized = false;
                 self.last_board = None;
             }
@@ -2413,6 +2527,27 @@ impl StencilApp {
         self.last_shown_panel = Some(panel);
     }
 
+    /// Switch to Make and bring Properties forward: the Send controls live in that panel,
+    /// which may sit behind another tab (Geometry is the default). Returns `false` when the
+    /// panel could not be activated, so a caller that queued work for it can cancel.
+    pub fn show_send(&mut self) -> bool {
+        use craft_behavior::dock::Action;
+        self.send_mode = true;
+        if self.workspace.layout().contains(&WorkspacePanel::Inspector) {
+            if let Err(error) = Arc::make_mut(&mut self.workspace).apply(
+                Action::activate(WorkspacePanel::Inspector),
+                false,
+                panel_permissions,
+            ) {
+                self.status = format!("could not show panel: {error}");
+                return false;
+            }
+        } else {
+            self.show_panel(WorkspacePanel::Inspector);
+        }
+        true
+    }
+
     /// Keep the firmware version a send reported (trimmed, at most 64 characters).
     pub fn note_firmware(&mut self, value: &serde_json::Value) -> Option<String> {
         let firmware = value["firmware"]
@@ -2475,9 +2610,31 @@ impl StencilApp {
     }
 
     pub fn run_command(&mut self, command: Command) {
+        let _ = self.run_command_result(command);
+    }
+
+    /// Runs `command`, applies the document-mutation side effects, and returns the engine
+    /// result so a caller that creates several operations can report each command's outcome.
+    pub(crate) fn run_command_result(
+        &mut self,
+        command: Command,
+    ) -> Result<stencilcraft_engine::Effect, stencilcraft_engine::EngineError> {
+        let is_document = matches!(&command, Command::Document(_));
         match self.engine.run(command) {
-            Ok(_effect) => self.status = "done".to_string(),
-            Err(e) => self.status = e.to_string(),
+            Ok(effect) => {
+                self.status = "done".to_string();
+                if is_document {
+                    // A document mutation invalidates a highlighted operation, and
+                    // selected operation rows whose operation it removed.
+                    self.operation_highlight = None;
+                    self.prune_operation_selection();
+                }
+                Ok(effect)
+            }
+            Err(e) => {
+                self.status = e.to_string();
+                Err(e)
+            }
         }
     }
 
@@ -2542,6 +2699,7 @@ impl StencilApp {
                 self.engine = stencilcraft_engine::Engine::new(doc);
                 self.saved_document = self.engine.doc.clone();
                 self.set_selection([]);
+                self.reset_geo_state();
                 self.open_path = native.then(|| path.to_string());
                 self.view_initialized = false;
                 self.last_board = None;
@@ -2647,24 +2805,11 @@ impl StencilApp {
 
     /// Select `ids`, widened to whole groups (a group is selected as one object).
     pub fn set_selection(&mut self, ids: impl IntoIterator<Item = u64>) {
+        // Any selection change (canvas press, box/lasso, Esc) drops the
+        // non-operable operation highlight.
+        self.operation_highlight = None;
         let ids: Vec<u64> = ids.into_iter().flat_map(|id| self.with_group(id)).collect();
-        let mut selected = Vec::new();
-        for id in ids {
-            let selectable = self
-                .engine
-                .doc
-                .get_shape(id)
-                .is_some_and(stencilcraft_ui_egui::is_selectable);
-            if selectable && !selected.contains(&id) {
-                selected.push(id);
-            }
-        }
-        if !selected.is_empty() {
-            // Shapes and a placed image are not picked together.
-            self.selected_image = None;
-        }
-        self.selected_shape = selected.last().copied();
-        self.selected_shapes = selected;
+        self.select_exact(ids);
     }
 
     pub fn select_latest_shape(&mut self) {
@@ -2673,9 +2818,24 @@ impl StencilApp {
         }
     }
 
+    /// Drop selected ids that no longer exist or can no longer be selected. Runs every
+    /// frame, so it changes nothing (no group widening, no highlight reset) while the
+    /// selection is still valid.
     pub fn retain_valid_selection(&mut self) {
-        let ids = self.selected_shapes.clone();
-        self.set_selection(ids);
+        let valid: Vec<u64> = self
+            .selected_shapes
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.engine
+                    .doc
+                    .get_shape(*id)
+                    .is_some_and(stencilcraft_ui_egui::is_selectable)
+            })
+            .collect();
+        if valid != self.selected_shapes {
+            self.select_exact(valid);
+        }
     }
 
     pub fn select_all_shapes(&mut self) {
@@ -3696,6 +3856,15 @@ impl StencilApp {
         ) && !self.path_selection.anchors.is_empty()
     }
 
+    /// Whether Cmd/Ctrl+] and Cmd/Ctrl+[ arrange the selected shapes (Bring Forward, Send
+    /// Backward). Where the platform's command key is Ctrl, the same chord reorders the
+    /// operation selected in the Operations list, and that reorder wins; arrange also
+    /// leaves the chord alone when no shape is selected, so nothing swallows it.
+    fn arrange_owns_bracket_keys(&self, ctx: &egui::Context) -> bool {
+        let operation_wins = !ctx.os().is_mac() && self.operation_reorder_selected();
+        !operation_wins && !self.selected_shapes.is_empty()
+    }
+
     pub fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         stencilcraft_ui_egui::set_length_unit(self.prefs.length_unit);
         self.snap_suspended = ctx.input(|input| input.modifiers.command);
@@ -3856,15 +4025,19 @@ impl StencilApp {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Back,
             ));
-        } else if ctx.input_mut(|input| {
-            consume_exact(input, egui::Modifiers::COMMAND, egui::Key::CloseBracket)
-        }) {
+        } else if self.arrange_owns_bracket_keys(ctx)
+            && ctx.input_mut(|input| {
+                consume_exact(input, egui::Modifiers::COMMAND, egui::Key::CloseBracket)
+            })
+        {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Forward,
             ));
-        } else if ctx.input_mut(|input| {
-            consume_exact(input, egui::Modifiers::COMMAND, egui::Key::OpenBracket)
-        }) {
+        } else if self.arrange_owns_bracket_keys(ctx)
+            && ctx.input_mut(|input| {
+                consume_exact(input, egui::Modifiers::COMMAND, egui::Key::OpenBracket)
+            })
+        {
             self.handle_menu_action(TopMenuAction::Arrange(
                 stencilcraft_engine::document::ArrangeOrder::Backward,
             ));
@@ -4257,6 +4430,7 @@ impl StencilApp {
         self.doc_title = choice.name.trim().to_string();
         self.open_path = None;
         self.set_selection([]);
+        self.reset_geo_state();
         self.view_initialized = false;
         self.last_board = None;
         new_doc::push_recent(
@@ -4732,11 +4906,13 @@ impl StencilApp {
                 self.set_selection(same);
             }
             TopMenuAction::ShowDesign => self.send_mode = false,
-            TopMenuAction::ShowSend => self.send_mode = true,
+            TopMenuAction::ShowSend => {
+                self.show_send();
+            }
             TopMenuAction::ShowPanel(panel) => self.show_panel(panel),
             TopMenuAction::DirectSelectTool => self.active_tool = ActiveTool::DirectSelect,
             TopMenuAction::DryRun => {
-                self.send_mode = true;
+                self.show_send();
                 self.send.summary = Some(self.encode_send_summary());
             }
             TopMenuAction::Quit => {
@@ -4842,7 +5018,7 @@ impl StencilApp {
             }
             TopMenuAction::SetSendMode(mode) => {
                 self.send.mode = mode;
-                self.send_mode = true;
+                self.show_send();
             }
             TopMenuAction::ToggleStarterMode => {
                 self.prefs.starter_mode = !self.prefs.starter_mode;
@@ -5031,6 +5207,7 @@ impl StencilApp {
         let mut show_grid = self.prefs.show_grid;
         let mut send_mode = self.send_mode;
         let mut new_kerf = None;
+        let mut similar: Option<SimilarBy> = None;
         let mut do_unite = false;
         let mut do_minus = false;
         let mut knife_solid = self.panels.knife_solid;
@@ -5173,6 +5350,24 @@ impl StencilApp {
                                     _ => format!("{count} shapes"),
                                 };
                                 let _ = Text::new(title).show(ui);
+                                // A generic "select similar" pill: pick what to match on.
+                                let pill = Button::new("Select similar")
+                                    .id_salt("opt-select-similar")
+                                    .size(ControlSize::Sm)
+                                    .show(ui)
+                                    .response;
+                                let modes = [
+                                    Entry::new(SimilarBy::Stroke, "Same stroke"),
+                                    Entry::new(SimilarBy::Fill, "Same fill"),
+                                    Entry::new(SimilarBy::Both, "Same stroke and fill"),
+                                ];
+                                if let Some(by) = Menu::new("Select similar")
+                                    .opened_by(&pill, Trigger::Press)
+                                    .pick(ui, &modes)
+                                    .picked
+                                {
+                                    similar = Some(by);
+                                }
                                 if let Some(b) = selection_bounds {
                                     Divider::vertical().show(ui);
                                     let mut picked = Some(pivot);
@@ -5280,7 +5475,11 @@ impl StencilApp {
         self.kerf_preview = preview_kerf;
         self.prefs.show_rulers = show_rulers;
         self.prefs.show_grid = show_grid;
-        self.send_mode = send_mode;
+        if send_mode && !self.send_mode {
+            self.show_send();
+        } else {
+            self.send_mode = send_mode;
+        }
         (
             self.panels.polygon_sides,
             self.panels.star_points,
@@ -5292,6 +5491,9 @@ impl StencilApp {
         self.panels.eraser_solid = eraser_solid;
         self.panels.eraser_round = eraser_round;
         self.panels.eraser_size_mm = eraser_size;
+        if let Some(by) = similar {
+            self.select_similar(by);
+        }
         if let Some(k) = new_kerf {
             self.run_command(Command::KerfSet { width_mm: k });
         }
@@ -5386,271 +5588,6 @@ impl StencilApp {
         }
     }
 
-    pub fn layers_panel(&mut self, ui: &mut egui::Ui) {
-        /// Tags layer rows' keys so they never equal an object row's.
-        const LAYER_ROW: &str = "layer";
-        let mut add_layer = false;
-        let mut delete_layer = false;
-        let mut selected_idx = self.selected_layer;
-        let mut toggles = Vec::new();
-
-        let can_delete = self.engine.doc.layers.len() > 1;
-        let layer_count = self.engine.doc.layers.len();
-        let layer_data: Vec<(usize, String, bool, bool)> = self
-            .engine
-            .doc
-            .layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (i, l.name.clone(), l.visible, l.locked))
-            .collect();
-        let selected_layer = self.selected_layer.and_then(|i| {
-            self.engine.doc.layers.get(i).map(|l| {
-                let template = l.members.iter().any(|id| {
-                    self.engine
-                        .doc
-                        .operation_of_shape(*id)
-                        .is_some_and(|op| op.kind == stencilcraft_doc::OperationKind::Guide)
-                });
-                (i, l.name.clone(), template)
-            })
-        });
-        let mut lock_toggles: Vec<(usize, bool)> = Vec::new();
-        let mut move_layer: Option<(usize, usize)> = None;
-        let footer_selected = self.selected_layer;
-        let mut rename: Option<(usize, String)> = None;
-        let mut template: Option<(usize, bool)> = None;
-        // Every shape with its eye (shown) and lock toggles: hidden and locked shapes are left
-        // off the canvas's picking, so this list is where they come back.
-        let shape_rows: Vec<(u64, String, bool, bool)> = self
-            .engine
-            .doc
-            .shapes()
-            .map(|s| {
-                let kind =
-                    match stencilcraft_engine::document::style_of_shape(&self.engine.doc, s.id) {
-                        CutStyle::Cut => "Cut",
-                        CutStyle::Engrave => "Engrave",
-                    };
-                (s.id, format!("#{} {kind}", s.id), !s.hidden, s.locked)
-            })
-            .collect();
-        let mut shape_toggles: Vec<(u64, usize, bool)> = Vec::new();
-        let mut clicked_shape = None;
-
-        // The footer's buttons, in the old order; the move buttons only with a selected layer.
-        let mut footer_actions = vec![
-            (
-                FooterAction::new(IconId::new("plus"), "Add Layer"),
-                LayerFooter::Add,
-            ),
-            (
-                FooterAction::new(IconId::new("trash"), "Delete Layer").enabled(can_delete),
-                LayerFooter::Delete,
-            ),
-        ];
-        if let Some(i) = footer_selected {
-            footer_actions.push((
-                FooterAction::new(IconId::new("chevron_up"), "Move Layer Up").enabled(i > 0),
-                LayerFooter::Move(i, i.saturating_sub(1)),
-            ));
-            footer_actions.push((
-                FooterAction::new(IconId::new("chevron_down"), "Move Layer Down")
-                    .enabled(i + 1 < layer_count),
-                LayerFooter::Move(i, i + 1),
-            ));
-        }
-        let footer_picks: Vec<LayerFooter> = footer_actions.iter().map(|(_, pick)| *pick).collect();
-        let footer_buttons: Vec<FooterAction> = footer_actions
-            .into_iter()
-            .map(|(action, _)| action)
-            .collect();
-        let mut footer_picked = None;
-        let selected_shapes = self.selected_shapes.clone();
-
-        let _ = Panel::new("Layers")
-            .id_salt("stencilcraft-layers-panel")
-            .footer(|ui, _| {
-                let out = FooterBar::actions(footer_buttons.clone())
-                    .label("Layer actions")
-                    .show_footer(ui);
-                if out.picked.is_some() {
-                    footer_picked = out.picked;
-                }
-            })
-            .show(ui, |ui, _| {
-                // The layer rows: an eye and a lock column, then the name. A click selects the layer.
-                let mut layer_selection = selected_idx.map(Selection::single).unwrap_or_default();
-                let layer_source =
-                    craft_behavior::keyed(&layer_data, |row: &(usize, String, bool, bool)| row.0)
-                        .with_toggled(
-                            |row, column| if *column == EYE_COLUMN { row.2 } else { row.3 },
-                        );
-                let out = List::new("Layers")
-                    .id_salt((LAYER_ROW, "list"))
-                    // Grows to its rows inside the scrolling panel, as before the port.
-                    .natural_height(true)
-                    .selection(Bind::bound(&mut layer_selection))
-                    .columns(toggle_columns())
-                    .show_items(ui, &layer_source, &mut |key, icx| {
-                        let (name, visible, locked) = layer_data
-                            .get(*key)
-                            .map(|row| (row.1.clone(), row.2, row.3))
-                            .unwrap_or_default();
-                        ListRow::new(name)
-                            .cells(icx.cells())
-                            .toggle(ToggleCell::eye(EYE_COLUMN, visible))
-                            .toggle(ToggleCell::lock(LOCK_COLUMN, locked))
-                    });
-                for (key, column, on) in toggle_commits(&out.events) {
-                    if column == EYE_COLUMN {
-                        toggles.push((key, on));
-                    } else {
-                        lock_toggles.push((key, on));
-                    }
-                }
-                if let Some(i) = layer_selection
-                    .lead
-                    .or_else(|| layer_selection.items.first().copied())
-                {
-                    selected_idx = Some(i);
-                }
-                // The selected layer's name and whether it is a guide (shown, never cut).
-                if let Some((i, name, is_template)) = &selected_layer {
-                    // Given, not bound: the name changes through the engine on Commit, as before.
-                    let edit = TextField::new("Layer name", Bind::given(name.clone()))
-                        .id_salt(("layer-name", *i))
-                        .limit(80)
-                        .show(ui);
-                    if let Some(value) = edit.events.committed()
-                        && !value.trim().is_empty()
-                        && value != name
-                    {
-                        rename = Some((*i, value.trim().to_string()));
-                    }
-                    let mut guide = *is_template;
-                    let _ = Checkbox::new(Bind::bound(&mut guide))
-                        .label("Guide layer (shown, never cut)")
-                        .id_salt(("layer-guide", *i))
-                        .show(ui);
-                    if guide != *is_template {
-                        template = Some((*i, guide));
-                    }
-                }
-                let _ = Section::new("Objects")
-                    .id_salt("layers-objects")
-                    .show(ui, |ui, _| {
-                        let mut shape_selection = Selection::new(
-                            selected_shapes.clone(),
-                            selected_shapes.first().copied(),
-                            selected_shapes.first().copied(),
-                        );
-                        let before = shape_selection.clone();
-                        let source = craft_behavior::keyed(
-                            &shape_rows,
-                            |row: &(u64, String, bool, bool)| row.0,
-                        )
-                        .with_toggled(|row, column| {
-                            if *column == EYE_COLUMN { row.2 } else { row.3 }
-                        });
-                        let out = List::new("Objects")
-                            .id_salt("layers-objects-list")
-                            // Grows to its rows inside the scrolling panel, as before the port.
-                            .natural_height(true)
-                            .selection(Bind::bound(&mut shape_selection))
-                            .columns(toggle_columns())
-                            .show_items(ui, &source, &mut |key, icx| {
-                                let (label, shown, locked) = shape_rows
-                                    .iter()
-                                    .find(|row| row.0 == *key)
-                                    .map(|row| (row.1.clone(), row.2, row.3))
-                                    .unwrap_or_default();
-                                let row = ListRow::new(label)
-                                    .icon(IconSpec::svg(IconId::new("spline")))
-                                    .cells(icx.cells())
-                                    .toggle(ToggleCell::eye(EYE_COLUMN, shown))
-                                    .toggle(ToggleCell::lock(LOCK_COLUMN, locked));
-                                if shown { row } else { row.ink(RowInk::Dimmed) }
-                            });
-                        for (key, column, on) in toggle_commits(&out.events) {
-                            shape_toggles.push((key, usize::from(column != EYE_COLUMN), on));
-                        }
-                        if shape_selection != before
-                            && let Some(id) = shape_selection
-                                .lead
-                                .or_else(|| shape_selection.items.first().copied())
-                        {
-                            clicked_shape = Some(id);
-                        }
-                    });
-            });
-        match footer_picked.and_then(|i| footer_picks.get(i).copied()) {
-            Some(LayerFooter::Add) => add_layer = true,
-            Some(LayerFooter::Delete) => delete_layer = true,
-            Some(LayerFooter::Move(from, to)) => move_layer = Some((from, to)),
-            None => {}
-        }
-        for (id, column, on) in shape_toggles {
-            self.run_command(if column == 0 {
-                Command::ShapesSetHidden {
-                    ids: vec![id],
-                    hidden: !on,
-                }
-            } else {
-                Command::ShapesSetLocked {
-                    ids: vec![id],
-                    locked: on,
-                }
-            });
-            self.retain_valid_selection();
-        }
-        if let Some(id) = clicked_shape {
-            self.set_selection([id]);
-        }
-
-        self.selected_layer = selected_idx;
-        if add_layer {
-            self.run_command(Command::LayerAdd {
-                name: format!("Layer {}", self.engine.doc.layers.len() + 1),
-                operation: None,
-            });
-            self.selected_layer = Some(self.engine.doc.layers.len() - 1);
-        }
-        if delete_layer && let Some(idx) = self.selected_layer {
-            self.run_command(Command::LayerRemove { index: idx });
-            self.selected_layer = Some(idx.saturating_sub(1));
-        }
-        for (idx, vis) in toggles {
-            self.run_command(Command::LayerSetVisible {
-                index: idx,
-                visible: vis,
-            });
-        }
-        for (index, locked) in lock_toggles {
-            self.run_command(Command::Document(DocumentCommand::LayerSetLocked {
-                index,
-                locked,
-            }));
-            self.retain_valid_selection();
-        }
-        if let Some((index, name)) = rename {
-            self.run_command(Command::Document(DocumentCommand::LayerRename {
-                index,
-                name,
-            }));
-        }
-        if let Some((index, on)) = template {
-            self.run_command(Command::Document(DocumentCommand::LayerSetTemplate {
-                index,
-                template: on,
-            }));
-        }
-        if let Some((from, to)) = move_layer {
-            self.run_command(Command::Document(DocumentCommand::LayerMove { from, to }));
-            self.selected_layer = Some(to);
-        }
-    }
-
     pub fn inspector_panel(&mut self, ui: &mut egui::Ui) {
         // The header: icon, title and kind, as the old `InspectorHeader`s.
         let (icon, title, kind, target): (Option<&str>, String, Option<&str>, u64) =
@@ -5728,6 +5665,15 @@ impl StencilApp {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
+        if !self.selected_shapes.is_empty()
+            && Button::new("Add to operation")
+                .size(ControlSize::Sm)
+                .show(ui)
+                .response
+                .clicked()
+        {
+            self.assign_dialog = true;
+        }
         let mat_entries: Vec<Entry<stencilcraft_machine::Mat>> = MAT_CHOICES
             .iter()
             .map(|(mat, label)| Entry::new(*mat, *label))
@@ -5826,99 +5772,6 @@ impl StencilApp {
             } else if self.engine.doc.get_shape(id).is_none() {
                 self.set_selection([]);
             }
-        }
-
-        let mut add_layer = false;
-        let mut visibility_changes: Vec<(usize, bool)> = Vec::new();
-        let layers: Vec<(String, bool)> = self
-            .engine
-            .doc
-            .layers
-            .iter()
-            .map(|layer| {
-                (
-                    format!("{}  ·  {}", layer.name, layer.members.len()),
-                    layer.visible,
-                )
-            })
-            .collect();
-        let _ = Section::new("Layers")
-            .id_salt("inspector-layers")
-            .show(ui, |ui, _| {
-                // The old header's Add Layer control, at the top of the body.
-                if IconButton::new(IconId::new("plus"))
-                    .label("Add Layer")
-                    .id_salt("inspector-add-layer")
-                    .show(ui)
-                    .clicked()
-                {
-                    add_layer = true;
-                }
-                for (i, (label, visible)) in layers.iter().enumerate() {
-                    let mut visible_now = *visible;
-                    let _ = Checkbox::new(Bind::bound(&mut visible_now))
-                        .label(label.clone())
-                        .id_salt(("layer-visibility", i))
-                        .show(ui);
-                    if visible_now != *visible {
-                        visibility_changes.push((i, visible_now));
-                    }
-                }
-            });
-        if add_layer {
-            self.run_command(Command::LayerAdd {
-                name: format!("Layer {}", self.engine.doc.layers.len() + 1),
-                operation: None,
-            });
-        }
-        // Visibility is document state: it goes through the engine so it undoes.
-        for (index, visible) in visibility_changes {
-            self.run_command(Command::LayerSetVisible { index, visible });
-        }
-
-        let shape_rows: Vec<(u64, String)> = self
-            .engine
-            .doc
-            .shapes()
-            .map(|shape| {
-                let style =
-                    stencilcraft_engine::document::style_of_shape(&self.engine.doc, shape.id);
-                (shape.id, format!("Shape #{} · {:?}", shape.id, style))
-            })
-            .collect();
-        // The objects list: the list owns the click selection (Shift and Cmd/Ctrl extend it, as
-        // the old Shift-click did); the app takes the list's selection when it changes.
-        let selected = self.selected_shapes.clone();
-        let mut picked_selection = None;
-        let _ = Section::new("Objects")
-            .id_salt("inspector-objects")
-            .show(ui, |ui, _| {
-                let mut selection = Selection::new(
-                    selected.clone(),
-                    selected.first().copied(),
-                    selected.first().copied(),
-                );
-                let before = selection.clone();
-                let source = craft_behavior::keyed(&shape_rows, |row: &(u64, String)| row.0);
-                let _ = List::new("Objects")
-                    .id_salt("inspector-objects-list")
-                    // Grows to its rows inside the scrolling panel, as before the port.
-                    .natural_height(true)
-                    .selection(Bind::bound(&mut selection))
-                    .show_items(ui, &source, &mut |key, _| {
-                        let label = shape_rows
-                            .iter()
-                            .find(|row| row.0 == *key)
-                            .map(|row| row.1.clone())
-                            .unwrap_or_default();
-                        ListRow::new(label).icon(IconSpec::svg(IconId::new("spline")))
-                    });
-                if selection != before {
-                    picked_selection = Some(selection.items.clone());
-                }
-            });
-        if let Some(ids) = picked_selection {
-            self.set_selection(ids);
         }
 
         if self.selected_shapes.len() >= 2 {
@@ -6950,8 +6803,26 @@ impl StencilApp {
             };
             let view = self.view;
             let painter = ui.painter_at(clip);
+            let (highlighted_shapes, highlight_dimmed) = match self.operation_highlight {
+                Some(Highlight::Operation(op_id)) => doc
+                    .operations
+                    .iter()
+                    .find(|op| op.id == op_id)
+                    .map(|op| (op.members.clone(), op.locked))
+                    .unwrap_or_default(),
+                Some(Highlight::Member { op, shape }) => doc
+                    .operations
+                    .iter()
+                    .find(|entry| entry.id == op && entry.members.contains(&shape))
+                    .map(|entry| (vec![shape], entry.locked))
+                    .unwrap_or_default(),
+                None => (Vec::new(), false),
+            };
             let selection = stencilcraft_ui_egui::SelectionState {
                 selected_shapes: self.selected_shapes.clone(),
+                highlighted_shapes,
+                highlight_dimmed,
+                operation_colours: self.linked_operation_colours(),
                 overlay: self
                     .canvas_selection_start
                     .zip(ui.ctx().pointer_interact_pos())
@@ -8525,6 +8396,7 @@ impl eframe::App for StencilApp {
                 .handle_menu_action(TopMenuAction::ShowPanel(panel));
         }
         content.app.retain_valid_selection();
+        content.app.operation_overlays(ui);
         content.app.new_document_dialog(ui);
         content.app.spelling_dialog(ui);
         content.app.design_file_compatibility_dialog(ui);
@@ -8727,13 +8599,34 @@ mod tests {
     }
 
     #[test]
+    fn make_brings_properties_forward_and_startup_keeps_geometry_active() {
+        let mut app = StencilApp::new(None);
+        let startup = app.workspace.clone();
+        let mut properties_forward = default_workspace();
+        Arc::make_mut(&mut properties_forward)
+            .apply(
+                Action::activate(WorkspacePanel::Inspector),
+                false,
+                panel_permissions,
+            )
+            .unwrap();
+        // Geometry is the tab on top at startup, so activating Properties is a change.
+        assert_ne!(startup, properties_forward);
+
+        app.show_send();
+
+        assert!(app.send_mode);
+        assert_eq!(app.workspace, properties_forward);
+    }
+
+    #[test]
     fn reset_panels_restores_the_default_docking_positions() {
         let mut app = StencilApp::new(None);
         let default = default_workspace();
         Arc::make_mut(&mut app.workspace)
             .apply_all(
                 [Action::move_beside(
-                    WorkspacePanel::Layers,
+                    WorkspacePanel::Geometry,
                     WorkspacePanel::Inspector,
                     DockPlacement::group(true, None),
                 )],
@@ -8787,6 +8680,76 @@ mod tests {
             "{original:?} {copy:?}"
         );
         assert!((copy.y0 - original.y0).abs() < 1e-6);
+    }
+
+    /// Whether a Ctrl+] key event is still unconsumed after the global shortcuts ran, on a
+    /// platform whose command key is Ctrl.
+    fn ctrl_bracket_survives_the_shortcuts(app: &mut StencilApp) -> bool {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx).unwrap();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let mut left = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::CloseBracket,
+                    physical_key: Some(egui::Key::CloseBracket),
+                    pressed: true,
+                    repeat: false,
+                    // What egui reports for Ctrl on Windows and Linux.
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.handle_keyboard_shortcuts(ui.ctx());
+                left = ui.ctx().input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::CloseBracket,
+                                ..
+                            }
+                        )
+                    })
+                });
+            },
+        );
+        output.textures_delta.clear();
+        left
+    }
+
+    #[test]
+    fn ctrl_bracket_goes_to_the_selected_operation_before_shape_arrange() {
+        let mut app = StencilApp::new(None);
+        for x in [0.0, 30.0] {
+            app.run_command(Command::ShapeAddRect {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            });
+        }
+        app.set_selection([1]);
+        let op = app.engine.doc.operations.first().map_or(0, |op| op.id);
+        app.op_selection = crate::ui_e2e::one_selection(crate::rows::OpKey::Op(op));
+        assert!(
+            ctrl_bracket_survives_the_shortcuts(&mut app),
+            "the operation reorder gets the chord"
+        );
+
+        // With no operation selected, the shape arrange takes it.
+        app.op_selection = Selection::default();
+        assert!(!ctrl_bracket_survives_the_shortcuts(&mut app));
+
+        // With nothing to arrange the chord is left alone.
+        app.set_selection([]);
+        assert!(ctrl_bracket_survives_the_shortcuts(&mut app));
     }
 
     #[test]
@@ -11392,8 +11355,8 @@ mod tests {
 
     #[test]
     fn inspector_and_layers_panels_draw_with_lists_in_a_scrolling_panel() {
-        // Regression: at startup the Inspector's Objects list sat in the scrolling panel without
-        // natural height or capped rows, and the framework's collection check panicked.
+        // Regression: lists inside a scrolling panel need natural height or capped rows, or the
+        // framework's collection check panicked.
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::framework::install_headless(&ctx).unwrap();
@@ -11415,7 +11378,7 @@ mod tests {
     }
 
     #[test]
-    fn native_inspector_scroll_reaches_and_selects_the_last_object() {
+    fn native_geometry_panel_scroll_reaches_and_selects_the_last_object() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::framework::install_headless(&ctx).unwrap();
@@ -11429,11 +11392,13 @@ mod tests {
             });
         }
         app.set_selection([]);
+        // The unassigned shapes sit under a Layer 0 row that starts collapsed.
+        app.open_geo_groups
+            .insert(stencilcraft_ui_egui::layers::UNASSIGNED_GROUP);
         let last = app.engine.doc.shapes().last().unwrap().id;
-        let style = stencilcraft_engine::document::style_of_shape(&app.engine.doc, last);
-        let label = format!("Shape #{last} · {style:?}");
+        let label = format!("#{last}");
         for _ in 0..3 {
-            frame(&ctx, &mut app, vec![], StencilApp::inspector_panel);
+            frame(&ctx, &mut app, vec![], StencilApp::geometry_panel);
         }
         // Move over the panel body, then scroll its native scroll region far enough to reach
         // the last row. Click the real row rather than setting the selection directly.
@@ -11441,7 +11406,7 @@ mod tests {
             &ctx,
             &mut app,
             vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))],
-            StencilApp::inspector_panel,
+            StencilApp::geometry_panel,
         );
         for _ in 0..20 {
             frame(
@@ -11454,20 +11419,20 @@ mod tests {
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Unknown,
                 }],
-                StencilApp::inspector_panel,
+                StencilApp::geometry_panel,
             );
         }
         for _ in 0..3 {
-            frame(&ctx, &mut app, vec![], StencilApp::inspector_panel);
+            frame(&ctx, &mut app, vec![], StencilApp::geometry_panel);
         }
-        let output = frame(&ctx, &mut app, vec![], StencilApp::inspector_panel);
+        let output = frame(&ctx, &mut app, vec![], StencilApp::geometry_panel);
         let row = node_rect(&output, &label);
         assert!(
             row.top() >= 0.0 && row.bottom() <= 800.0,
             "the last row scrolls into view: {row:?}"
         );
         let at = row.center();
-        click(&ctx, &mut app, StencilApp::inspector_panel, at);
+        click(&ctx, &mut app, StencilApp::geometry_panel, at);
         assert_eq!(app.selected_shapes, vec![last]);
     }
 
@@ -12067,20 +12032,11 @@ mod tests {
     }
 
     #[test]
-    fn checkbox_interactions_change_preview_and_layer_visibility() {
+    fn checkbox_interactions_change_the_kerf_and_bounding_box_previews() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::framework::install_headless(&ctx).unwrap();
         let mut app = StencilApp::new(None);
-        let layer_label = format!("{}  ·  0", app.engine.doc.layers[0].name);
-        let out = frame(&ctx, &mut app, vec![], StencilApp::inspector);
-        click(
-            &ctx,
-            &mut app,
-            StencilApp::inspector,
-            node_center(&out, &layer_label),
-        );
-        assert!(!app.engine.doc.layers[0].visible);
         let out = frame(&ctx, &mut app, vec![], StencilApp::inspector);
         click(
             &ctx,
@@ -12517,3 +12473,29 @@ mod tests {
         assert!(parse_cli_args(&args(&["--control", "not-a-port"]), false).is_err());
     }
 }
+
+// End-to-end tests over the real geometry + operations panels: the "Playwright for
+// StencilCraft" harness.
+//
+// `craft_ui::testing` (the sibling craft-libs crates' harness) is built on
+// `egui_kittest`; this module uses the same engine against this app: boot a
+// headless `StencilApp`, mount the real `layers_panel`, drive widgets by their
+// accessibility labels, and assert on BOTH sides of the wire — the engine
+// document (backend) and the accessibility tree the user sees (frontend) — with
+// no screenshots.
+// Gherkin specs: `.feature` files under `specs/features/` are parsed and driven
+// through the same headless harness as `ui_e2e`. See `specs/README.md`.
+#[cfg(test)]
+mod specs;
+
+// End-to-end tests over the real geometry + operations panels: the "Playwright for
+// StencilCraft" harness.
+//
+// `craft_ui::testing` (the sibling craft-libs crates' harness) is built on
+// `egui_kittest`; this module uses the same engine against this app: boot a
+// headless `StencilApp`, mount the real geometry and operations panels, drive widgets by their
+// accessibility labels, and assert on BOTH sides of the wire — the engine
+// document (backend) and the accessibility tree the user sees (frontend) — with
+// no screenshots.
+#[cfg(test)]
+mod ui_e2e;

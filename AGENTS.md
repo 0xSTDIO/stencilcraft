@@ -150,6 +150,20 @@ crates/
   testkit/          # shared sample documents for tests
 apps/
   stencilcraft/     # desktop app (eframe)
+    src/main.rs               # shell, dock, canvas, menus, StencilApp
+    src/rows.rs               # row keys, sources, drag payloads
+    src/operation_actions.rs  # operation actions on shapes and rows
+    src/bulk.rs               # bulk operation creation, select-similar
+    src/geometry_panel.rs     # Geometry panel
+    src/operations_panel.rs   # Operations panel
+    src/profiles_panel.rs     # Profiles panel
+    src/operation_popovers.rs # tag overflow, colour and settings popovers
+    src/profile_popovers.rs   # profile colour and settings popovers
+    src/ui_e2e.rs             # kittest harness (test-only)
+    src/specs.rs              # Gherkin runner (specs/features)
+    # operations.rs (preset catalogue) is not operations_panel.rs; profile.rs and
+    # profile_root.rs (settings paths) are not profiles_panel.rs/profile_popovers.rs.
+    # The rest of main.rs and why: docs/adr/0002-ui-module-structure.md
   stencilcraft-cli/ # headless: run/kerf/tiling/export, mcp mode
 xtask/              # cargo xtask {ci, layers, fmt, clippy, test}
 docs/               # development.md, mcp.md, gaps.md

@@ -5,6 +5,8 @@
 //! depends on the app crate; the app depends on this crate and calls
 //! [`paint_document`] with an [`egui::Painter`].
 
+pub mod layers;
+
 /// Theme selection shared by the workspace chrome and canvas renderer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorTheme {
@@ -298,6 +300,8 @@ pub struct Palette {
     pub text: egui::Color32,
     pub accent: egui::Color32,
     pub selection: egui::Color32,
+    /// Non-operable operation highlight (double-click a row): amber outline and fill.
+    pub highlight: egui::Color32,
     /// Thin outline around the design page.
     pub page_border: egui::Color32,
 }
@@ -318,6 +322,7 @@ impl Palette {
                 text: egui::Color32::from_rgb(0x3a, 0x3a, 0x3a),
                 accent: Tokens::ACCENT,
                 selection: Tokens::SELECTION,
+                highlight: egui::Color32::from_rgb(0xf5, 0xa5, 0x24),
                 page_border: Tokens::PAGE_BORDER,
             },
             ColorTheme::Light => Self {
@@ -333,6 +338,7 @@ impl Palette {
                 text: egui::Color32::from_rgb(0x1b, 0x1f, 0x27),
                 accent: Tokens::ACCENT_LIGHT,
                 selection: Tokens::SELECTION,
+                highlight: egui::Color32::from_rgb(0xb2, 0x6a, 0x00),
                 page_border: Tokens::PAGE_BORDER,
             },
         }
@@ -734,6 +740,36 @@ fn tick_style(index: f64, palette: Palette) -> (f32, egui::Color32) {
     }
 }
 
+/// Token colour for an operation kind: cutting kinds share the cut token,
+/// engraving the engrave token, everything else the plain text colour.
+fn kind_token_color(kind: stencilcraft_doc::OperationKind, palette: Palette) -> egui::Color32 {
+    use stencilcraft_doc::OperationKind::*;
+    match kind {
+        Cut | KissCut | DieCut => palette.cut_line,
+        Engrave => palette.engrave_line,
+        _ => palette.text,
+    }
+}
+
+/// The colour an operation row's swatch shows: the operation's stored colour
+/// when it parses, else the kind's token colour — the same fallback the canvas
+/// paint uses in [`shape_visual`]. Colour is display/filter only, never identity.
+pub fn operation_swatch_color(
+    op: &stencilcraft_doc::Operation,
+    theme: ColorTheme,
+) -> egui::Color32 {
+    let palette = Palette::for_theme(theme);
+    if let Some([r, g, b]) = op
+        .color
+        .as_deref()
+        .and_then(stencilcraft_doc::canvas::parse_hex_color)
+    {
+        egui::Color32::from_rgb(r, g, b)
+    } else {
+        kind_token_color(op.kind, palette)
+    }
+}
+
 /// Colour and stroke weight for one shape, given the document (its effective
 /// operation in `Document::operations`) and the view. The operation's material
 /// colour overrides the kind token when set (and parseable); an unparseable
@@ -744,30 +780,49 @@ fn shape_visual(
     view: &View,
     kerf_preview: bool,
     palette: Palette,
+    colours: &[(u64, egui::Color32)],
 ) -> (egui::Color32, f32) {
     let op = doc.operation_of_shape(shape_id);
     let line_color = if kerf_preview {
         // The compensated-contours preview: a different line colour so a user can
         // tell what the machine will actually trace.
         palette.kerf_line
+    } else if let Some(shown) = op.and_then(|op| {
+        colours
+            .iter()
+            .find(|(id, _)| *id == op.id)
+            .map(|(_, colour)| *colour)
+    }) {
+        shown
     } else if let Some([r, g, b]) = op
         .and_then(|op| op.color.as_deref())
         .and_then(stencilcraft_doc::canvas::parse_hex_color)
     {
         egui::Color32::from_rgb(r, g, b)
     } else {
-        match op.map(|op| op.kind) {
-            Some(
-                stencilcraft_doc::OperationKind::Cut
-                | stencilcraft_doc::OperationKind::KissCut
-                | stencilcraft_doc::OperationKind::DieCut
-                | stencilcraft_doc::OperationKind::PrintThenCut,
-            ) => palette.cut_line,
-            Some(stencilcraft_doc::OperationKind::Guide) | None => palette.text,
-            Some(_) => palette.engrave_line,
-        }
+        op.map(|op| kind_token_color(op.kind, palette))
+            .unwrap_or(palette.text)
     };
     (line_color, 1.5_f32.max(0.4 * view.zoom))
+}
+
+/// The stored artwork fill a shape is painted with in the current view: its own
+/// `production.fill_color`, unless kerf preview or Outline View suppresses fills. An
+/// operation-assigned shape keeps its artwork fill; only its outline takes the operation
+/// colour, so a red fill under a Cut membership still reads as red in normal view.
+fn artwork_fill(
+    shape: &stencilcraft_doc::Shape,
+    kerf_preview: bool,
+    outline_view: bool,
+) -> Option<egui::Color32> {
+    if kerf_preview || outline_view {
+        return None;
+    }
+    shape
+        .production
+        .fill_color
+        .as_deref()
+        .and_then(parse_hex_colour)
 }
 
 /// Paint a whole document onto a painter: board rectangle, millimetre grid at a
@@ -900,9 +955,20 @@ pub fn paint_document(
             .filter_map(|id| doc.get_shape(*id))
             .filter(|shape| !shape.hidden)
         {
-            let (mut color, mut width) =
-                shape_visual(doc, shape.id, view, options.kerf_preview, palette);
-            if !options.kerf_preview
+            let (mut color, mut width) = shape_visual(
+                doc,
+                shape.id,
+                view,
+                options.kerf_preview,
+                palette,
+                &selection.operation_colours,
+            );
+            // An operation's colour goes on the outline; a per-shape line colour only
+            // stands in for unassigned shapes. The stored artwork fill is painted
+            // separately below, so an assigned shape keeps its own fill in normal view.
+            let unassigned = doc.operation_of_shape(shape.id).is_none();
+            if unassigned
+                && !options.kerf_preview
                 && let Some(line) = shape
                     .production
                     .line_color
@@ -911,13 +977,7 @@ pub fn paint_document(
             {
                 color = line;
             }
-            if !options.outline_view
-                && let Some(fill) = shape
-                    .production
-                    .fill_color
-                    .as_deref()
-                    .and_then(parse_hex_colour)
-            {
+            if let Some(fill) = artwork_fill(shape, options.kerf_preview, options.outline_view) {
                 let polygons: Vec<Vec<egui::Pos2>> = stencilcraft_geom::path_to_polylines(
                     &shape.path,
                     stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
@@ -974,6 +1034,54 @@ pub fn paint_document(
                 } else {
                     painter.add(egui::Shape::line(screen, (width, color)));
                 }
+            }
+        }
+    }
+
+    // Operation highlight: a non-operable overlay over the members of the
+    // double-clicked operation. Read shapes directly so locked operations and
+    // hidden members are noted rather than skipped; never touch selection bounds.
+    if !selection.highlighted_shapes.is_empty() {
+        for id in &selection.highlighted_shapes {
+            let Some(shape) = doc.get_shape(*id) else {
+                continue;
+            };
+            let mut colour = palette.highlight;
+            if selection.highlight_dimmed {
+                colour = colour.linear_multiply(0.6);
+            }
+            if shape.hidden {
+                colour = colour.linear_multiply(0.5);
+            }
+            let polylines = stencilcraft_geom::path_to_polylines(
+                &shape.path,
+                stencilcraft_geom::DEFAULT_FLATTEN_STEPS,
+            );
+            let filled: Vec<Vec<egui::Pos2>> = polylines
+                .iter()
+                .enumerate()
+                .filter(|(i, pl)| pl.closed && !shape.production.hidden_contours.contains(i))
+                .map(|(_, pl)| pl.points.iter().map(|p| view.world_to_screen(*p)).collect())
+                .collect();
+            if !filled.is_empty() {
+                painter.add(egui::Shape::mesh(even_odd_fill(
+                    &filled,
+                    clip,
+                    colour.linear_multiply(0.22),
+                )));
+            }
+            for pl in &polylines {
+                if pl.points.is_empty() {
+                    continue;
+                }
+                let mut screen: Vec<egui::Pos2> =
+                    pl.points.iter().map(|p| view.world_to_screen(*p)).collect();
+                if pl.closed
+                    && let Some(first) = pl.points.first()
+                {
+                    screen.push(view.world_to_screen(*first));
+                }
+                painter.extend(egui::Shape::dashed_line(&screen, (1.5, colour), 6.0, 4.0));
             }
         }
     }
@@ -1548,6 +1656,14 @@ pub struct CanvasLayers<'a> {
 pub struct SelectionState {
     pub selected_shapes: Vec<u64>,
     pub overlay: Option<SelectionOverlay>,
+    /// Shapes of the operation highlighted by a row double-click. Painted as a
+    /// separate, non-operable overlay: never selected, never bounded.
+    pub highlighted_shapes: Vec<u64>,
+    /// The highlighted operation is locked: dim its overlay.
+    pub highlight_dimmed: bool,
+    /// Display colours that replace an operation's own: an operation linked to a profile
+    /// is drawn in the profile's colour. Keyed by operation id; nothing is written back.
+    pub operation_colours: Vec<(u64, egui::Color32)>,
 }
 
 /// A visible selection gesture painted over the canvas.
@@ -1990,6 +2106,45 @@ mod fill_tests {
         assert_eq!(parse_hex_colour("#ff80"), None);
         assert_eq!(parse_hex_colour("#éé8000"), None);
     }
+
+    #[test]
+    fn an_assigned_shape_keeps_its_artwork_fill_in_normal_view() {
+        use stencilcraft_testkit::simple_square;
+        let mut doc = simple_square();
+        let id = doc.shapes[0].id;
+        doc.shapes[0].production.fill_color = Some("#ff0000".to_string());
+        doc.operations.push(stencilcraft_doc::Operation {
+            id: 1,
+            name: "cut".to_string(),
+            kind: stencilcraft_doc::OperationKind::Cut,
+            settings: Default::default(),
+            color: Some("#00ff00".to_string()),
+            visible: true,
+            locked: false,
+            members: vec![id],
+            icon: None,
+        });
+        assert!(
+            doc.operation_of_shape(id).is_some(),
+            "the shape is assigned to an operation"
+        );
+        let shape = doc.get_shape(id).expect("shape");
+        assert_eq!(
+            artwork_fill(shape, false, false),
+            Some(egui::Color32::from_rgb(255, 0, 0)),
+            "an assigned shape keeps its artwork fill in normal view"
+        );
+        assert_eq!(
+            artwork_fill(shape, false, true),
+            None,
+            "Outline View suppresses fills"
+        );
+        assert_eq!(
+            artwork_fill(shape, true, false),
+            None,
+            "kerf preview suppresses fills"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2428,8 +2583,8 @@ mod tests {
         let id = doc.layers[0].members[0];
         let view = View::default();
         let palette = Palette::for_theme(ColorTheme::Dark);
-        let (plain_col, _) = shape_visual(&doc, id, &view, false, palette);
-        let (kerf_col, _) = shape_visual(&doc, id, &view, true, palette);
+        let (plain_col, _) = shape_visual(&doc, id, &view, false, palette, &[]);
+        let (kerf_col, _) = shape_visual(&doc, id, &view, true, palette, &[]);
         assert_ne!(plain_col, kerf_col);
     }
 

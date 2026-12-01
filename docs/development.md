@@ -33,6 +33,44 @@ shared catalog repository, not in application source files.
 prints the missing catalog keys per embedded language. This is a starting inventory, not a
 complete every-panel visual audit. Filenames and user-defined preset names are kept literal.
 
+## Where the UI code lives
+
+The desktop app is `apps/stencilcraft/src`. `main.rs` keeps the shell (`StencilApp`, dock,
+canvas, menus); the Geometry, Operations and Profiles features live in their own modules.
+The reasoning and what stays in `main.rs` are in
+[`adr/0002-ui-module-structure.md`](adr/0002-ui-module-structure.md).
+
+| Module | Responsibility |
+| --- | --- |
+| `main.rs` | shell, dock, canvas, menus, inspector, `StencilApp` |
+| `rows.rs` | row keys, row sources, drag payloads |
+| `operation_actions.rs` | operation actions applied to shapes and rows |
+| `bulk.rs` | bulk operation creation and its confirmation, select-similar |
+| `geometry_panel.rs` | Geometry panel |
+| `operations_panel.rs` | Operations panel |
+| `profiles_panel.rs` | Profiles panel |
+| `operation_popovers.rs` | tag overflow, colour and settings popovers of operations |
+| `profile_popovers.rs` | colour and settings popovers of profiles |
+| `ui_e2e.rs` | kittest harness driving the real panels (test-only) |
+| `specs.rs` | Gherkin runner for `apps/stencilcraft/specs/features` |
+
+`operations.rs` (preset catalogue) is not `operations_panel.rs`; `profile.rs` and
+`profile_root.rs` (settings paths) are not `profiles_panel.rs` or `profile_popovers.rs`.
+
+Moves of UI code are checked by comparing the sorted test list and the Gherkin summary with
+a baseline saved before the move.
+
+### Running the Gherkin specs
+
+```sh
+cargo test -p stencilcraft --bin stencilcraft specs -- --nocapture
+```
+
+By default it reports `gherkin: 53 passed, 0 failed, 0 gaps open, 2 skipped`. The two
+skipped scenarios are the Inspector `@gap` cases listed in
+[`apps/stencilcraft/specs/GAPS.md`](../apps/stencilcraft/specs/GAPS.md); setting
+`SPEC_INCLUDE_GAPS=1` opens those two gaps, which is not the default baseline.
+
 ## Toolchain
 
 Rust 1.95 or later (edition 2024), installed through rustup. On Ubuntu, the distro's

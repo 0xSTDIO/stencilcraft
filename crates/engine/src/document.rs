@@ -164,6 +164,15 @@ pub enum DocumentCommand {
         #[serde(default)]
         copy: bool,
     },
+    /// Move (or with `copy`, add) members from several source operations to `to` in one
+    /// undoable edit; each source is validated before anything changes.
+    #[serde(rename = "operation.move-members-many")]
+    OperationMoveMembersMany {
+        to: u64,
+        moves: Vec<(u64, Vec<u64>)>,
+        #[serde(default)]
+        copy: bool,
+    },
     /// Delete an operation and its memberships; the shapes' geometry stays in `Document::shapes`.
     #[serde(rename = "operation.delete")]
     OperationDelete { id: u64 },
@@ -1208,6 +1217,46 @@ fn apply(engine: &mut Engine, command: DocumentCommand) -> Result<Effect, Engine
             }
             op_add_members(&mut engine.doc, to, &ids);
             Ok(Effect::ShapesStyled { ids })
+        }
+        DocumentCommand::OperationMoveMembersMany { to, moves, copy } => {
+            let p_to = op_index(engine, to, "operation.move-members-many")?;
+            if engine.doc.operations[p_to].locked {
+                return Err(invalid(
+                    "operation.move-members-many: operation is locked".to_string(),
+                ));
+            }
+            // Validate every source and every id before mutating, so a bad batch leaves the
+            // document untouched.
+            let mut union: Vec<u64> = Vec::new();
+            let mut sources: Vec<(u64, Vec<u64>)> = Vec::with_capacity(moves.len());
+            for (from, ids) in moves {
+                if from == to {
+                    return Err(invalid(
+                        "operation.move-members-many: source and target are the same operation"
+                            .to_string(),
+                    ));
+                }
+                let p_from = op_index(engine, from, "operation.move-members-many")?;
+                if !copy && engine.doc.operations[p_from].locked {
+                    return Err(invalid(
+                        "operation.move-members-many: operation is locked".to_string(),
+                    ));
+                }
+                let ids = editable_ids(engine, &ids, "operation.move-members-many")?;
+                for &id in &ids {
+                    if !union.contains(&id) {
+                        union.push(id);
+                    }
+                }
+                sources.push((from, ids));
+            }
+            if !copy {
+                for (from, ids) in &sources {
+                    op_remove_members(&mut engine.doc, *from, ids);
+                }
+            }
+            op_add_members(&mut engine.doc, to, &union);
+            Ok(Effect::ShapesStyled { ids: union })
         }
         DocumentCommand::OperationDelete { id } => {
             let p = op_index(engine, id, "operation.delete")?;
@@ -2489,11 +2538,20 @@ mod tests {
                 members: vec![1, 2],
             },
             DocumentCommand::OperationMove { from: 0, to: 1 },
+            DocumentCommand::OperationSetLocked {
+                id: 1,
+                locked: true,
+            },
             DocumentCommand::OperationMoveMembers {
                 from: 1,
                 to: 2,
                 ids: vec![1, 2],
                 copy: false,
+            },
+            DocumentCommand::OperationMoveMembersMany {
+                to: 2,
+                moves: vec![(1, vec![1]), (3, vec![2, 4])],
+                copy: true,
             },
         ];
         for command in samples {
@@ -3957,6 +4015,46 @@ mod tests {
         );
         e.run(Command::Undo).unwrap();
         assert_eq!(e.doc.operations[1].members, [3, 2]);
+    }
+
+    #[test]
+    fn operation_move_members_many_from_two_sources_is_one_undo() {
+        let mut e = three();
+        for (name, members) in [("one", vec![1]), ("two", vec![2]), ("target", vec![3])] {
+            run(
+                &mut e,
+                DocumentCommand::OperationCreate {
+                    name: name.to_string(),
+                    kind: OperationKind::Cut,
+                    settings: OperationSettings::default(),
+                    color: None,
+                    icon: None,
+                    members,
+                },
+            );
+        }
+        let one = e.doc.operations[0].id;
+        let two = e.doc.operations[1].id;
+        let target = e.doc.operations[2].id;
+        let Effect::ShapesStyled { ids } = run(
+            &mut e,
+            DocumentCommand::OperationMoveMembersMany {
+                to: target,
+                moves: vec![(one, vec![1]), (two, vec![2])],
+                copy: false,
+            },
+        ) else {
+            panic!("no shapes styled");
+        };
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(e.doc.operations[0].members, Vec::<u64>::new());
+        assert_eq!(e.doc.operations[1].members, Vec::<u64>::new());
+        assert_eq!(e.doc.operations[2].members, [3, 1, 2]);
+        // One undo restores both sources and the target.
+        e.run(Command::Undo).unwrap();
+        assert_eq!(e.doc.operations[0].members, [1]);
+        assert_eq!(e.doc.operations[1].members, [2]);
+        assert_eq!(e.doc.operations[2].members, [3]);
     }
 
     #[test]

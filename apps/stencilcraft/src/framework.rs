@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 
+#[cfg(test)]
+use craft_host::target::Caps;
 use craft_host::target::{Backend, ShellInfo};
 use craft_host::{AppInfo, Host};
 use craft_i18n::Lang;
@@ -120,7 +122,11 @@ pub fn install(ctx: &egui::Context, frame: craft_window::policy::Decision) -> Re
 /// Installs the runtime with no window system: for every test harness that runs the app's UI.
 #[cfg(test)]
 pub fn install_headless(ctx: &egui::Context) -> Result<(), String> {
-    install_spec(ctx, spec(ShellInfo::default(), Arc::new(NoWindows)))
+    let mut shell = ShellInfo::default();
+    // The harness reads the accessibility tree of the window, which has no native menu bar:
+    // macOS would otherwise hand the menu to the screen's bar and draw none in the window.
+    shell.caps.remove(Caps::NATIVE_MENU_BAR);
+    install_spec(ctx, spec(shell, Arc::new(NoWindows)))
 }
 
 fn spec(shell: ShellInfo, windows: Arc<dyn WindowSystem>) -> InstallSpec {
