@@ -591,6 +591,7 @@ struct NewDocMetrics {
     card_title_center: f32,
     card_line_center: f32,
     scroll_room: f32,
+    details_width: f32,
 }
 
 const ND: NewDocMetrics = NewDocMetrics {
@@ -603,6 +604,8 @@ const ND: NewDocMetrics = NewDocMetrics {
     card_title_center: 70.0,
     card_line_center: 97.0,
     scroll_room: 16.0,
+    // Roughly one third of the two-column layout, like the shared New Document dialog.
+    details_width: 280.0,
 };
 
 /// The old `Gap::Row`, `Gap::Section`, `Pad::Control` and `Corner::Control` measures.
@@ -729,7 +732,9 @@ impl NewDocState {
             });
             ui.add_space(GAP_SECTION);
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+                // The dialog measures its body before choosing its final size. Consuming the
+                // entire available width here makes it grow to the viewport instead of its content.
+                ui.set_width(nd.details_width);
                 self.details(ui);
             });
         });
@@ -765,6 +770,9 @@ impl NewDocState {
                     ));
                 let (_, rect) =
                     ui.allocate_space(vec2(galley.size().x, galley.size().y + 2.0 * pad));
+                if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
+                    continue;
+                }
                 let response = ui.interact(rect, *id, Sense::click());
                 response
                     .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &title));
@@ -811,6 +819,16 @@ impl NewDocState {
         let card_size = Vec2::from(nd.card);
         let columns = nd.card_columns.max(1);
         let rows = cards.len().div_ceil(columns);
+        let width = columns as f32 * card_size.x + (columns - 1) as f32 * gap;
+        let height = rows as f32 * card_size.y + rows.saturating_sub(1) as f32 * gap;
+        let max_height =
+            nd.card_rows as f32 * card_size.y + nd.card_rows.saturating_sub(1) as f32 * gap;
+        // Match the visible scroll area's measure without registering its persistent id
+        // or card interactions in the framework's invisible measurement sweep.
+        if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
+            ui.allocate_space(vec2(width + nd.scroll_room, height.min(max_height)));
+            return;
+        }
         let inset = PAD_CONTROL;
         let title_format = text_format(ui, TypeRole::Body, ui.visuals().text_color());
         let faint = ui.visuals().weak_text_color().gamma_multiply(0.8);
@@ -827,13 +845,9 @@ impl NewDocState {
         let units = self.choice.units;
         ScrollArea::vertical()
             .id_salt(("new-document-cards", self.tab))
-            .max_height(
-                nd.card_rows as f32 * card_size.y + nd.card_rows.saturating_sub(1) as f32 * gap,
-            )
+            .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let width = columns as f32 * card_size.x + (columns - 1) as f32 * gap;
-                let height = rows as f32 * card_size.y + rows.saturating_sub(1) as f32 * gap;
                 let (_, area) = ui.allocate_space(vec2(width, height));
                 for (i, (card, id)) in cards.iter().zip(&ids).enumerate() {
                     let (r, c) = (i / columns, i % columns);
@@ -1185,6 +1199,35 @@ fn paint_thumb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_document_dialog_fits_contents_on_wide_windows() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        let width = |window_width| {
+            let mut app = crate::StencilApp::new(None);
+            app.open_new_document(0);
+            let mut h = Harness::builder()
+                .with_size([window_width, 1000.0])
+                .with_step_dt(0.05)
+                .with_max_steps(40)
+                .with_context_setup(|ctx| {
+                    crate::framework::install_headless(ctx).expect("install runtime");
+                })
+                .build_ui_state(|ui, app| app.new_document_dialog(ui), app);
+            h.run();
+            let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "New Document");
+            dialog.rect().width()
+        };
+        let normal = width(1200.0);
+        let wide = width(1800.0);
+        assert!(normal > 700.0 && normal < 1000.0, "dialog width {normal}");
+        assert!(
+            (normal - wide).abs() < 8.0,
+            "dialog grew from {normal} to {wide}"
+        );
+    }
 
     #[test]
     fn presets_are_valid_boards_with_unique_ids() {
