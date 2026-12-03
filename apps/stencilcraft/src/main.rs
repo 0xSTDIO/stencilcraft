@@ -2023,7 +2023,6 @@ const FULL_PANELS: &[WorkspacePanel] = &[
     WorkspacePanel::Contour,
     WorkspacePanel::Library,
     WorkspacePanel::Glyphs,
-    WorkspacePanel::FillColor,
     WorkspacePanel::LineStyle,
     WorkspacePanel::SelectByColor,
     WorkspacePanel::History,
@@ -2042,7 +2041,6 @@ const FULL_PANELS: &[WorkspacePanel] = &[
 /// Transform, Replicate, Text Style).
 const STARTER_PANELS: &[WorkspacePanel] = &[
     WorkspacePanel::PageSetup,
-    WorkspacePanel::FillColor,
     WorkspacePanel::LineStyle,
     WorkspacePanel::Trace,
     WorkspacePanel::Transform,
@@ -2063,9 +2061,18 @@ fn workspace_with(strip: Vec<WorkspacePanel>) -> Arc<Workspace<WorkspacePanel>> 
             DockEdge::End,
             vec![
                 Column::new(vec![
-                    Group::new(vec![WorkspacePanel::Inspector, WorkspacePanel::Geometry], 1),
-                    Group::new(vec![WorkspacePanel::Operations], 0),
-                    Group::new(vec![WorkspacePanel::Profiles], 0),
+                    Group::new(
+                        vec![
+                            WorkspacePanel::Inspector,
+                            WorkspacePanel::Geometry,
+                            WorkspacePanel::FillColor,
+                        ],
+                        1,
+                    ),
+                    Group::new(
+                        vec![WorkspacePanel::Operations, WorkspacePanel::Profiles],
+                        0,
+                    ),
                     // Silhouette's right-hand panel strip.
                     Group::new(strip, 0),
                 ])
@@ -8617,6 +8624,27 @@ mod tests {
 
         assert!(app.send_mode);
         assert_eq!(app.workspace, properties_forward);
+    }
+
+    #[test]
+    fn fill_color_is_docked_alongside_geometry_without_being_active() {
+        for workspace in [default_workspace(), starter_workspace()] {
+            let layout = workspace.layout();
+            let fill = layout
+                .place(&WorkspacePanel::FillColor)
+                .expect("Fill Color is docked");
+            let group = layout.group(&fill).expect("Fill Color is in a dock group");
+            assert!(group.panels.contains(&WorkspacePanel::Inspector));
+            assert_eq!(group.active_panel(), Some(&WorkspacePanel::Geometry));
+            let profiles = layout
+                .place(&WorkspacePanel::Profiles)
+                .expect("Profiles is docked");
+            let group = layout
+                .group(&profiles)
+                .expect("Profiles is in a dock group");
+            assert_eq!(group.active_panel(), Some(&WorkspacePanel::Operations));
+            assert!(workspace.validate().is_ok());
+        }
     }
 
     #[test]
