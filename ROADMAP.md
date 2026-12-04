@@ -99,6 +99,10 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-04 — craft-libs moved to current `main` (351401b8). Silhouette Studio colours are
+  read as R, G, B (craft-libs#3745); the 2026-11-03 B, G, R reading came from a VM capture
+  that swapped red and blue, and the colour sample is renamed to its real colours
+  (`rect-1in-line-1b7cb8-fill-23a954`). Measured: `cargo xtask ci`.
 - 2026-11-30 — UI structure: the Geometry, Operations and Profiles UI code moved out of
   `apps/stencilcraft/src/main.rs` into feature modules (`rows`, `operation_actions`, `bulk`,
   `geometry_panel`, `operations_panel`, `profiles_panel`, `operation_popovers`,
