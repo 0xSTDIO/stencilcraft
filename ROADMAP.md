@@ -106,6 +106,12 @@ Completed items should be marked here only when behavior is usable end-to-end.
   they test every vertex or grid point, and the shared test was much slower there (kerf on
   the herbs label 23 → 33 ms; a stipple fill 70 → 1,256 ms). Measured: `cargo xtask ci`;
   timings release, best of repeated runs.
+- 2026-12-04 — SVG import takes `<g>` structure from craft-svg's importer
+  (storytold/craft-libs#4374) instead of a second XML walk; `roxmltree` is no longer a direct
+  dependency. Groups now survive shapes hidden by a stylesheet (the walk used to fall out of
+  step and drop them all), take an Inkscape label as their name, and kinds declared in
+  stylesheets become hints too. Measured: `cargo xtask ci`; new test
+  `groups_survive_shapes_hidden_by_a_stylesheet` fails on the walk.
 - 2026-12-04 — Kerf: growing contours now go through VectorCraft's path offsetter like
   shrinking ones, from the source curves rather than their flattening; the local vertex
   offsetter is gone. A slot narrower than twice the offset now closes instead of crossing
