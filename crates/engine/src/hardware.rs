@@ -462,8 +462,7 @@ fn send_bluetooth(
 const JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
 const UNSETTLED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Consecutive answers that settle it: the job is over (not a pause between moves), or
-/// the cutter has gone quiet.
+/// Consecutive answers that settle it: the job is over, not at a pause between moves.
 #[cfg(any(
     test,
     all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
@@ -478,9 +477,10 @@ const SETTLED_POLLS: u32 = 3;
 const UNSEEN_BUSY_POLLS: u32 = 10;
 
 /// Poll the cutter until it has worked through its job, for as long as it says it is busy.
-/// True only for ready that lasts. False when the cutter stopped answering, reported no
-/// media, or gave no settled answer within `unsettled` of its last busy one, so the
-/// caller cannot say the job finished.
+/// True only for ready that lasts. False when the cutter reported no media, the link
+/// failed, or `unsettled` passed since its last busy answer without a settled one (a
+/// cutter that is silent or unclear gets that long, since giving up drops the link and
+/// with it a job that may still be running), so the caller cannot say the job finished.
 #[cfg(any(
     test,
     all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
@@ -492,13 +492,13 @@ fn wait_until_idle(
 ) -> bool {
     let mut last_busy = std::time::Instant::now();
     let mut seen_busy = false;
-    let (mut ready, mut unloaded, mut silent) = (0, 0, 0);
+    let (mut ready, mut unloaded) = (0, 0);
     while last_busy.elapsed() < unsettled {
         std::thread::sleep(poll);
         match driver.status() {
             Ok(machine::MachineStatus::Ready) => {
                 ready += 1;
-                (unloaded, silent) = (0, 0);
+                unloaded = 0;
                 let enough = if seen_busy {
                     SETTLED_POLLS
                 } else {
@@ -511,24 +511,20 @@ fn wait_until_idle(
             // Not busy, so the link can go, but a job that ends without media did not finish.
             Ok(machine::MachineStatus::MediaUnloaded) => {
                 unloaded += 1;
-                (ready, silent) = (0, 0);
+                ready = 0;
                 if unloaded >= SETTLED_POLLS {
                     return false;
                 }
             }
             Ok(machine::MachineStatus::Busy | machine::MachineStatus::Paused) => {
-                (ready, unloaded, silent) = (0, 0, 0);
+                (ready, unloaded) = (0, 0);
                 seen_busy = true;
                 last_busy = std::time::Instant::now();
             }
-            // No reply, or one that does not say: a single miss is not the end of the job,
-            // and it does not count towards the cutter being idle either.
+            // No reply, or one that does not say: it counts towards nothing, and the wait
+            // goes on until `unsettled` runs out.
             Ok(machine::MachineStatus::Unknown(_) | machine::MachineStatus::Error(_)) => {
                 (ready, unloaded) = (0, 0);
-                silent += 1;
-                if silent >= SETTLED_POLLS {
-                    return false;
-                }
             }
             Err(_) => return false,
         }
@@ -823,14 +819,16 @@ mod tests {
             super::wait_until_idle(
                 &mut driver,
                 std::time::Duration::ZERO,
-                std::time::Duration::from_secs(5),
+                std::time::Duration::from_millis(40),
             )
         };
         let (busy, ready): (&[u8], &[u8]) = (b"1\x03", b"0\x03");
         // Ready between two moves is not the end; ready that lasts is.
         assert!(wait(&[busy, ready, busy, ready, ready, ready]));
-        // A cutter that goes quiet while busy has not finished.
+        // A cutter that goes quiet while busy has not finished, and a few unclear answers
+        // followed by ready that lasts are not the end of the wait.
         assert!(!wait(&[busy, busy]));
+        assert!(wait(&[busy, b"", b"", b"", ready, ready, ready]));
         // Ready answers with unreadable ones between them are not ready that lasts.
         assert!(!wait(&[busy, ready, b"", ready, b"", ready]));
         // A cutter never seen busy may not have started: a few ready answers are not enough.

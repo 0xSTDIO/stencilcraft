@@ -287,8 +287,8 @@ async fn connect(
 /// A BLE command stream, constructed only after locating the verified GATT service.
 pub struct BleTransport {
     central: Arc<Central>,
-    // Dropped after `Drop` has disconnected, which is when the cutter is free again.
-    _reservation: Reservation,
+    // Given up once the disconnect has run, which is when the cutter is free again.
+    reservation: Option<Reservation>,
     peripheral: Peripheral,
     writer: Characteristic,
     notifications: BoxStream<'static, Vec<u8>>,
@@ -326,7 +326,7 @@ impl BleTransport {
         })?;
         Ok(Self {
             central,
-            _reservation: reservation,
+            reservation: Some(reservation),
             peripheral,
             writer,
             notifications,
@@ -346,8 +346,10 @@ impl Drop for BleTransport {
             });
         } else {
             let peripheral = self.peripheral.clone();
+            let reservation = self.reservation.take();
             self.central.runtime.spawn(async move {
                 let _ = tokio::time::timeout(DISCONNECT, peripheral.disconnect()).await;
+                drop(reservation);
             });
         }
     }
