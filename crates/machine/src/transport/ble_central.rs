@@ -9,13 +9,13 @@ use super::ble_gatt::{INDICATE, MAX_REPLY, PACKET, SERVICE, WRITE};
 use super::{DEFAULT_TIMEOUT, Transport};
 use crate::{DeviceRegistry, MachineError};
 use btleplug::api::{
-    Central as _, CentralState, Characteristic, Manager as _, Peripheral as _, ScanFilter,
-    WriteType,
+    Central as _, CentralEvent, CentralState, Characteristic, Manager as _, Peripheral as _,
+    ScanFilter, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{StreamExt, stream::BoxStream};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -41,6 +41,50 @@ fn error(context: &str, err: impl std::fmt::Display) -> MachineError {
 struct Central {
     runtime: tokio::runtime::Runtime,
     adapter: Adapter,
+    /// Held while a scan runs: the adapter has one scan, and whoever stops it stops it
+    /// for everyone.
+    scan: Mutex<()>,
+    /// Identifiers of the cutters with an open transport.
+    open: Mutex<HashSet<String>>,
+}
+
+/// One cutter, kept for a transport's whole life: a second transport to the same cutter
+/// would share its connection, and closing either would cut off the other's job.
+struct Reservation {
+    central: Arc<Central>,
+    id: String,
+}
+
+impl Reservation {
+    fn take(central: &Arc<Central>, id: &str) -> Result<Self, MachineError> {
+        let id = id.to_ascii_lowercase();
+        let taken = central
+            .open
+            .lock()
+            .map_err(|_| unusable())?
+            .insert(id.clone());
+        if !taken {
+            return Err(MachineError::Transport(format!(
+                "Bluetooth LE cutter {id} is in use by another job"
+            )));
+        }
+        Ok(Self {
+            central: Arc::clone(central),
+            id,
+        })
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Ok(mut open) = self.central.open.lock() {
+            open.remove(&self.id);
+        }
+    }
+}
+
+fn unusable() -> MachineError {
+    MachineError::Transport("Bluetooth LE state is unusable".into())
 }
 
 static CENTRAL: Mutex<Option<Arc<Central>>> = Mutex::new(None);
@@ -49,9 +93,7 @@ static CENTRAL: Mutex<Option<Arc<Central>>> = Mutex::new(None);
 /// adapter) is not kept, so the next call tries again.
 fn central() -> Result<Arc<Central>, MachineError> {
     super::ensure_blocking_context()?;
-    let mut slot = CENTRAL
-        .lock()
-        .map_err(|_| MachineError::Transport("Bluetooth LE state is unusable".into()))?;
+    let mut slot = CENTRAL.lock().map_err(|_| unusable())?;
     if let Some(central) = slot.as_ref() {
         return Ok(Arc::clone(central));
     }
@@ -71,7 +113,12 @@ fn central() -> Result<Arc<Central>, MachineError> {
             .next()
             .ok_or_else(|| MachineError::Transport("No Bluetooth adapter found".into()))
     })?;
-    let central = Arc::new(Central { runtime, adapter });
+    let central = Arc::new(Central {
+        runtime,
+        adapter,
+        scan: Mutex::new(()),
+        open: Mutex::new(HashSet::new()),
+    });
     *slot = Some(Arc::clone(&central));
     Ok(central)
 }
@@ -118,17 +165,30 @@ async fn advertised_name(peripheral: &Peripheral) -> Option<String> {
 pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError> {
     let central = central()?;
     let adapter = &central.adapter;
+    let _scan = central.scan.lock().map_err(|_| unusable())?;
     central.runtime.block_on(async {
         powered_on(adapter).await?;
+        // The adapter remembers every device it has ever seen, so only the ones heard
+        // during this scan are offered.
+        let mut events = adapter.events().await.map_err(|e| error("discovery", e))?;
         adapter
             .start_scan(ScanFilter::default())
             .await
             .map_err(|e| error("discovery", e))?;
-        tokio::time::sleep(SCAN).await;
+        let mut heard = HashSet::new();
+        let until = tokio::time::Instant::now() + SCAN;
+        while let Ok(Some(event)) = tokio::time::timeout_at(until, events.next()).await {
+            if let CentralEvent::DeviceDiscovered(id) | CentralEvent::DeviceUpdated(id) = event {
+                heard.insert(id);
+            }
+        }
         let peripherals = adapter.peripherals().await;
         let _ = adapter.stop_scan().await;
         let mut found = Vec::new();
         for peripheral in peripherals.map_err(|e| error("discovery", e))? {
+            if !heard.contains(&peripheral.id()) {
+                continue;
+            }
             let Some(name) = advertised_name(&peripheral).await else {
                 continue;
             };
@@ -226,6 +286,8 @@ async fn connect(
 /// A BLE command stream, constructed only after locating the verified GATT service.
 pub struct BleTransport {
     central: Arc<Central>,
+    // Dropped after `Drop` has disconnected, which is when the cutter is free again.
+    _reservation: Reservation,
     peripheral: Peripheral,
     writer: Characteristic,
     notifications: BoxStream<'static, Vec<u8>>,
@@ -238,9 +300,15 @@ impl BleTransport {
     pub fn open(address: &str) -> Result<Self, MachineError> {
         let id = address.trim();
         let central = central()?;
+        let reservation = Reservation::take(&central, id)?;
+        let peripheral = {
+            let _scan = central.scan.lock().map_err(|_| unusable())?;
+            central.runtime.block_on(async {
+                powered_on(&central.adapter).await?;
+                find(&central.adapter, id).await
+            })?
+        };
         let (peripheral, writer, notifications) = central.runtime.block_on(async {
-            powered_on(&central.adapter).await?;
-            let peripheral = find(&central.adapter, id).await?;
             match tokio::time::timeout(CONNECT, connect(&peripheral)).await {
                 Ok(Ok((writer, notifications))) => Ok((peripheral, writer, notifications)),
                 Ok(Err(e)) => {
@@ -257,6 +325,7 @@ impl BleTransport {
         })?;
         Ok(Self {
             central,
+            _reservation: reservation,
             peripheral,
             writer,
             notifications,
