@@ -99,6 +99,13 @@ Completed items should be marked here only when behavior is usable end-to-end.
 
 ## Progress log
 
+- 2026-12-04 — Shape picking, the lasso, and contour nesting in layout and machine jobs use
+  VectorCraft's hit testing (`vectorcraft_geom::hit`) instead of local ray casts and the
+  canvas's own segment distance; picking now measures the exact outline in millimetres
+  instead of a flattened copy in screen pixels. Kerf and the generators keep their ray casts:
+  they test every vertex or grid point, and the shared test was much slower there (kerf on
+  the herbs label 23 → 33 ms; a stipple fill 70 → 1,256 ms). Measured: `cargo xtask ci`;
+  timings release, best of repeated runs.
 - 2026-12-04 — Kerf: growing contours now go through VectorCraft's path offsetter like
   shrinking ones, from the source curves rather than their flattening; the local vertex
   offsetter is gone. A slot narrower than twice the offset now closes instead of crossing
