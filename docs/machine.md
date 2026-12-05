@@ -365,8 +365,9 @@ not connected to another app. A cutter is identified by the UUID macOS gives it,
 which differs on each computer. Send looks for that device again, connects,
 checks the cutter service, firmware and readiness, then transmits. The link
 lasts only while StencilCraft holds it, so Send then asks the cutter for its
-status until it stops reporting busy (for up to an hour) and only then
-disconnects; Make says whether the cutter reported that it had finished. macOS asks for pairing itself if the
+status for as long as it reports busy and only then disconnects; Make says
+whether the cutter reported that it had finished. If the cutter stops answering,
+or gives no clear status for 30 seconds, Send gives up and says so. macOS asks for pairing itself if the
 cutter requires it.
 
 macOS asks once whether StencilCraft may use Bluetooth (System Settings ›

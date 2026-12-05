@@ -16,6 +16,7 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{StreamExt, stream::BoxStream};
 use std::{
     collections::VecDeque,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -33,27 +34,50 @@ fn error(context: &str, err: impl std::fmt::Display) -> MachineError {
     MachineError::Transport(format!("Bluetooth LE {context}: {err}"))
 }
 
-/// The system Bluetooth stack delivers its events on tasks of this runtime, so it
-/// has a worker thread of its own that keeps them moving between our calls.
-fn runtime() -> Result<tokio::runtime::Runtime, MachineError> {
+/// The process's one link to the system Bluetooth stack. `btleplug` starts a thread and
+/// a CoreBluetooth manager for every adapter it hands out and never stops them, so the
+/// adapter is made once and kept. Its events arrive on tasks of the runtime, which has
+/// a worker thread of its own to keep them moving between our calls.
+struct Central {
+    runtime: tokio::runtime::Runtime,
+    adapter: Adapter,
+}
+
+static CENTRAL: Mutex<Option<Arc<Central>>> = Mutex::new(None);
+
+/// The shared central, made on first use. A failure (Bluetooth not allowed yet, no
+/// adapter) is not kept, so the next call tries again.
+fn central() -> Result<Arc<Central>, MachineError> {
     super::ensure_blocking_context()?;
-    tokio::runtime::Builder::new_multi_thread()
+    let mut slot = CENTRAL
+        .lock()
+        .map_err(|_| MachineError::Transport("Bluetooth LE state is unusable".into()))?;
+    if let Some(central) = slot.as_ref() {
+        return Ok(Arc::clone(central));
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
-        .map_err(|e| error("runtime", e))
+        .map_err(|e| error("runtime", e))?;
+    let adapter = runtime.block_on(async {
+        Manager::new()
+            .await
+            .map_err(|e| error("manager", e))?
+            .adapters()
+            .await
+            .map_err(|e| error("adapter", e))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| MachineError::Transport("No Bluetooth adapter found".into()))
+    })?;
+    let central = Arc::new(Central { runtime, adapter });
+    *slot = Some(Arc::clone(&central));
+    Ok(central)
 }
 
-/// The first adapter, once it is powered on.
-async fn adapter() -> Result<Adapter, MachineError> {
-    let manager = Manager::new().await.map_err(|e| error("manager", e))?;
-    let adapter = manager
-        .adapters()
-        .await
-        .map_err(|e| error("adapter", e))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| MachineError::Transport("No Bluetooth adapter found".into()))?;
+/// Wait for the adapter to be powered on.
+async fn powered_on(adapter: &Adapter) -> Result<(), MachineError> {
     let deadline = Instant::now() + ADAPTER_WAIT;
     loop {
         match adapter
@@ -61,7 +85,7 @@ async fn adapter() -> Result<Adapter, MachineError> {
             .await
             .map_err(|e| error("adapter state", e))?
         {
-            CentralState::PoweredOn => return Ok(adapter),
+            CentralState::PoweredOn => return Ok(()),
             CentralState::PoweredOff => {
                 return Err(MachineError::Transport("Bluetooth is turned off".into()));
             }
@@ -92,9 +116,10 @@ async fn advertised_name(peripheral: &Peripheral) -> Option<String> {
 /// connection is made and no cutter commands are sent. The cutter service itself
 /// is checked when the device is opened.
 pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError> {
-    let rt = runtime()?;
-    rt.block_on(async {
-        let adapter = adapter().await?;
+    let central = central()?;
+    let adapter = &central.adapter;
+    central.runtime.block_on(async {
+        powered_on(adapter).await?;
         adapter
             .start_scan(ScanFilter::default())
             .await
@@ -200,7 +225,7 @@ async fn connect(
 
 /// A BLE command stream, constructed only after locating the verified GATT service.
 pub struct BleTransport {
-    runtime: Option<tokio::runtime::Runtime>,
+    central: Arc<Central>,
     peripheral: Peripheral,
     writer: Characteristic,
     notifications: BoxStream<'static, Vec<u8>>,
@@ -212,10 +237,10 @@ impl BleTransport {
     /// Open a cutter by the identifier discovery returned and subscribe before writing.
     pub fn open(address: &str) -> Result<Self, MachineError> {
         let id = address.trim();
-        let runtime = runtime()?;
-        let (peripheral, writer, notifications) = runtime.block_on(async {
-            let adapter = adapter().await?;
-            let peripheral = find(&adapter, id).await?;
+        let central = central()?;
+        let (peripheral, writer, notifications) = central.runtime.block_on(async {
+            powered_on(&central.adapter).await?;
+            let peripheral = find(&central.adapter, id).await?;
             match tokio::time::timeout(CONNECT, connect(&peripheral)).await {
                 Ok(Ok((writer, notifications))) => Ok((peripheral, writer, notifications)),
                 Ok(Err(e)) => {
@@ -231,7 +256,7 @@ impl BleTransport {
             }
         })?;
         Ok(Self {
-            runtime: Some(runtime),
+            central,
             peripheral,
             writer,
             notifications,
@@ -239,36 +264,26 @@ impl BleTransport {
             name: format!("Bluetooth LE {id}"),
         })
     }
-
-    fn runtime(&self) -> Result<&tokio::runtime::Runtime, MachineError> {
-        self.runtime
-            .as_ref()
-            .ok_or_else(|| MachineError::Transport("Bluetooth runtime is closed".into()))
-    }
 }
 
 impl Drop for BleTransport {
     fn drop(&mut self) {
-        let Some(runtime) = self.runtime.take() else {
-            return;
-        };
-        // The connection belongs to this process: release the cutter for the next
-        // job or another app. Blocking here from inside a runtime would panic.
+        // The connection belongs to this process: release the cutter for the next job
+        // or another app. Blocking here from inside a runtime would panic.
         if tokio::runtime::Handle::try_current().is_err() {
-            let _ = runtime.block_on(async {
+            let _ = self.central.runtime.block_on(async {
                 tokio::time::timeout(DISCONNECT, self.peripheral.disconnect()).await
             });
         }
-        runtime.shutdown_background();
     }
 }
 
 impl Transport for BleTransport {
     fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;
-        let runtime = self.runtime()?;
         for chunk in data.chunks(PACKET) {
-            runtime
+            self.central
+                .runtime
                 .block_on(async {
                     tokio::time::timeout(
                         DEFAULT_TIMEOUT,
@@ -293,9 +308,8 @@ impl Transport for BleTransport {
         super::ensure_blocking_context()?;
         if self.pending.is_empty() && !buf.is_empty() {
             let next = self
+                .central
                 .runtime
-                .as_ref()
-                .ok_or_else(|| MachineError::Transport("Bluetooth runtime is closed".into()))?
                 .block_on(async { tokio::time::timeout(timeout, self.notifications.next()).await });
             match next {
                 Ok(Some(bytes)) if bytes.len() <= MAX_REPLY => self.pending.extend(bytes),

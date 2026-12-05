@@ -6023,7 +6023,14 @@ impl StencilApp {
                     outcome = stencilcraft_engine::Engine::new(doc)
                         .run(Command::Hardware(command))
                         .map_err(|e| e.to_string());
-                    if outcome.is_err() {
+                    // A job the cutter did not confirm stops the queue, so a later row's
+                    // success cannot replace its result.
+                    let unconfirmed = matches!(
+                        &outcome,
+                        Ok(stencilcraft_engine::Effect::Hardware(value))
+                            if value["finished"].as_bool() == Some(false)
+                    );
+                    if outcome.is_err() || unconfirmed {
                         break;
                     }
                 }
@@ -6155,16 +6162,15 @@ impl StencilApp {
                         self.send.summary = Some(if value["sent"].as_bool() == Some(true) {
                             let mut lines = vec![
                                 format!("Sent {bytes} bytes to the cutter."),
-                                match value["finished"].as_bool() {
+                                i18n::t(match value["finished"].as_bool() {
                                     Some(true) => "The cutter reports that it has finished.",
                                     Some(false) => {
-                                        "The cutter stopped answering before it reported that it had finished; check the cutter."
+                                        "The cutter did not confirm that it had finished; check the cutter."
                                     }
                                     None => {
                                         "Sending finished; physical cutting may still be in progress."
                                     }
-                                }
-                                .into(),
+                                }),
                             ];
                             lines.extend(firmware.map(|f| format!("Machine firmware: {f}")));
                             lines
@@ -6274,7 +6280,11 @@ impl StencilApp {
                     stencilcraft_engine::HardwareCommand::Devices,
                 )
             };
-            if Button::new(label).id_salt("send-find").show(ui).clicked() {
+            if Button::new(i18n::t(label))
+                .id_salt("send-find")
+                .show(ui)
+                .clicked()
+            {
                 self.start_hardware(command, ui.ctx().clone());
             }
             let devices: Vec<Entry<String>> = self

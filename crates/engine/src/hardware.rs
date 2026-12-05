@@ -449,17 +449,19 @@ fn send_bluetooth(
         && target.ble
         && let Some(fields) = result.as_object_mut()
     {
-        let finished = wait_until_idle(&mut driver, JOB_POLL, JOB_LIMIT);
+        let finished = wait_until_idle(&mut driver, JOB_POLL, UNSETTLED_LIMIT);
         fields.insert("finished".into(), finished.into());
     }
     Ok(result)
 }
 
-/// How often a running Bluetooth job is asked for its status, and how long a job may run.
+/// How often a running Bluetooth job is asked for its status, and how long the cutter may
+/// go without a busy answer before the wait gives up. A cutter that says it is busy is
+/// waited for however long the job takes.
 #[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
 const JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
-const JOB_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const UNSETTLED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Consecutive answers that settle it: the job is over (not a pause between moves), or
 /// the cutter has gone quiet.
 #[cfg(any(
@@ -468,8 +470,9 @@ const JOB_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 ))]
 const SETTLED_POLLS: u32 = 3;
 
-/// Poll the cutter until it stops reporting busy. False when it stopped answering or was
-/// still busy at the limit, so the caller cannot say the job finished.
+/// Poll the cutter until it stops reporting busy, for as long as it says it is busy.
+/// False when it stopped answering, or gave no settled answer within `unsettled` of its
+/// last busy one, so the caller cannot say the job finished.
 #[cfg(any(
     test,
     all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
@@ -477,11 +480,11 @@ const SETTLED_POLLS: u32 = 3;
 fn wait_until_idle(
     driver: &mut machine::MachineDriver,
     poll: std::time::Duration,
-    limit: std::time::Duration,
+    unsettled: std::time::Duration,
 ) -> bool {
-    let deadline = std::time::Instant::now() + limit;
+    let mut last_busy = std::time::Instant::now();
     let (mut idle, mut silent) = (0, 0);
-    while std::time::Instant::now() < deadline {
+    while last_busy.elapsed() < unsettled {
         std::thread::sleep(poll);
         match driver.status() {
             Ok(machine::MachineStatus::Ready | machine::MachineStatus::MediaUnloaded) => {
@@ -494,9 +497,12 @@ fn wait_until_idle(
             Ok(machine::MachineStatus::Busy | machine::MachineStatus::Paused) => {
                 idle = 0;
                 silent = 0;
+                last_busy = std::time::Instant::now();
             }
-            // No reply, or one that does not say: a single miss is not the end of the job.
+            // No reply, or one that does not say: a single miss is not the end of the job,
+            // and it does not count towards the cutter being idle either.
             Ok(machine::MachineStatus::Unknown(_) | machine::MachineStatus::Error(_)) => {
+                idle = 0;
                 silent += 1;
                 if silent >= SETTLED_POLLS {
                     return false;
@@ -803,6 +809,8 @@ mod tests {
         assert!(wait(&[busy, ready, busy, ready, ready, ready]));
         // A cutter that goes quiet while busy has not finished.
         assert!(!wait(&[busy, busy]));
+        // Ready answers with unreadable ones between them are not ready that lasts.
+        assert!(!wait(&[ready, b"", ready, b"", ready]));
     }
 
     #[test]
