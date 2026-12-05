@@ -809,33 +809,33 @@ mod tests {
 
     #[test]
     fn a_bluetooth_job_is_finished_only_when_the_cutter_says_so() {
-        let wait = |replies: &[&[u8]]| {
+        let wait = |replies: &[&[u8]], unsettled: std::time::Duration| {
             let caps = machine::DeviceRegistry::builtin()
                 .by_id("cameo-5")
                 .cloned()
                 .expect("cameo-5 is in the catalog");
             let transport = machine::MockTransport::with_replies(replies);
             let mut driver = machine::MachineDriver::new(caps, Box::new(transport));
-            super::wait_until_idle(
-                &mut driver,
-                std::time::Duration::ZERO,
-                std::time::Duration::from_millis(40),
-            )
+            super::wait_until_idle(&mut driver, std::time::Duration::ZERO, unsettled)
         };
+        // A script the cutter's answers settle gets a limit no slow machine reaches; only
+        // the scripts that must run out of answers get one short enough to wait for.
+        let settles = |replies: &[&[u8]]| wait(replies, std::time::Duration::from_secs(600));
+        let runs_out = |replies: &[&[u8]]| wait(replies, std::time::Duration::from_millis(40));
         let (busy, ready): (&[u8], &[u8]) = (b"1\x03", b"0\x03");
         // Ready between two moves is not the end; ready that lasts is.
-        assert!(wait(&[busy, ready, busy, ready, ready, ready]));
+        assert!(settles(&[busy, ready, busy, ready, ready, ready]));
         // A cutter that goes quiet while busy has not finished, and a few unclear answers
         // followed by ready that lasts are not the end of the wait.
-        assert!(!wait(&[busy, busy]));
-        assert!(wait(&[busy, b"", b"", b"", ready, ready, ready]));
+        assert!(!runs_out(&[busy, busy]));
+        assert!(settles(&[busy, b"", b"", b"", ready, ready, ready]));
         // Ready answers with unreadable ones between them are not ready that lasts.
-        assert!(!wait(&[busy, ready, b"", ready, b"", ready]));
+        assert!(!runs_out(&[busy, ready, b"", ready, b"", ready]));
         // A cutter never seen busy may not have started: a few ready answers are not enough.
-        assert!(!wait(&[ready, ready, ready]));
-        assert!(wait(&[ready; 12]));
+        assert!(!runs_out(&[ready, ready, ready]));
+        assert!(settles(&[ready; 12]));
         // A job that ends with no media loaded did not finish.
-        assert!(!wait(&[busy, b"2\x03", b"2\x03", b"2\x03"]));
+        assert!(!settles(&[busy, b"2\x03", b"2\x03", b"2\x03"]));
     }
 
     #[test]
