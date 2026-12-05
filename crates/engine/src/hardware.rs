@@ -469,10 +469,18 @@ const UNSETTLED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
     all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
 ))]
 const SETTLED_POLLS: u32 = 3;
+/// Consecutive ready answers that mean finished when the cutter was never seen busy: a
+/// short job may be over before the first poll, but so may a cutter not yet under way.
+#[cfg(any(
+    test,
+    all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
+))]
+const UNSEEN_BUSY_POLLS: u32 = 10;
 
-/// Poll the cutter until it stops reporting busy, for as long as it says it is busy.
-/// False when it stopped answering, or gave no settled answer within `unsettled` of its
-/// last busy one, so the caller cannot say the job finished.
+/// Poll the cutter until it has worked through its job, for as long as it says it is busy.
+/// True only for ready that lasts. False when the cutter stopped answering, reported no
+/// media, or gave no settled answer within `unsettled` of its last busy one, so the
+/// caller cannot say the job finished.
 #[cfg(any(
     test,
     all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
@@ -483,26 +491,40 @@ fn wait_until_idle(
     unsettled: std::time::Duration,
 ) -> bool {
     let mut last_busy = std::time::Instant::now();
-    let (mut idle, mut silent) = (0, 0);
+    let mut seen_busy = false;
+    let (mut ready, mut unloaded, mut silent) = (0, 0, 0);
     while last_busy.elapsed() < unsettled {
         std::thread::sleep(poll);
         match driver.status() {
-            Ok(machine::MachineStatus::Ready | machine::MachineStatus::MediaUnloaded) => {
-                idle += 1;
-                silent = 0;
-                if idle >= SETTLED_POLLS {
+            Ok(machine::MachineStatus::Ready) => {
+                ready += 1;
+                (unloaded, silent) = (0, 0);
+                let enough = if seen_busy {
+                    SETTLED_POLLS
+                } else {
+                    UNSEEN_BUSY_POLLS
+                };
+                if ready >= enough {
                     return true;
                 }
             }
+            // Not busy, so the link can go, but a job that ends without media did not finish.
+            Ok(machine::MachineStatus::MediaUnloaded) => {
+                unloaded += 1;
+                (ready, silent) = (0, 0);
+                if unloaded >= SETTLED_POLLS {
+                    return false;
+                }
+            }
             Ok(machine::MachineStatus::Busy | machine::MachineStatus::Paused) => {
-                idle = 0;
-                silent = 0;
+                (ready, unloaded, silent) = (0, 0, 0);
+                seen_busy = true;
                 last_busy = std::time::Instant::now();
             }
             // No reply, or one that does not say: a single miss is not the end of the job,
             // and it does not count towards the cutter being idle either.
             Ok(machine::MachineStatus::Unknown(_) | machine::MachineStatus::Error(_)) => {
-                idle = 0;
+                (ready, unloaded) = (0, 0);
                 silent += 1;
                 if silent >= SETTLED_POLLS {
                     return false;
@@ -810,7 +832,12 @@ mod tests {
         // A cutter that goes quiet while busy has not finished.
         assert!(!wait(&[busy, busy]));
         // Ready answers with unreadable ones between them are not ready that lasts.
-        assert!(!wait(&[ready, b"", ready, b"", ready]));
+        assert!(!wait(&[busy, ready, b"", ready, b"", ready]));
+        // A cutter never seen busy may not have started: a few ready answers are not enough.
+        assert!(!wait(&[ready, ready, ready]));
+        assert!(wait(&[ready; 12]));
+        // A job that ends with no media loaded did not finish.
+        assert!(!wait(&[busy, b"2\x03", b"2\x03", b"2\x03"]));
     }
 
     #[test]

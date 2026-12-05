@@ -494,4 +494,4 @@ JPEG at `dpi` (render capped at 64 million pixels).
 paths; **true physically submits the cut**. These commands do not change document
 history. USB requires the engine `usb` feature (enabled by the desktop).
 
-A BLE send on macOS returns after the cutter stops reporting busy, with `finished` true, or false if the cutter did not confirm that (it stopped answering, or gave no clear status for 30 seconds). `hardware.bluetooth_devices` lists recognized BLE cutters without sending a job: the paired ones on Linux, the ones advertising nearby on macOS (a scan of about five seconds).
+A BLE send on macOS returns after the cutter stops reporting busy, with `finished` true, or false if the cutter did not confirm that (it stopped answering, reported no media, or gave no clear status for 30 seconds). `hardware.bluetooth_devices` lists recognized BLE cutters without sending a job: the paired ones on Linux, the ones advertising nearby on macOS (a scan of about five seconds).

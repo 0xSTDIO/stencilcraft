@@ -367,7 +367,8 @@ checks the cutter service, firmware and readiness, then transmits. The link
 lasts only while StencilCraft holds it, so Send then asks the cutter for its
 status for as long as it reports busy and only then disconnects; Make says
 whether the cutter reported that it had finished. If the cutter stops answering,
-or gives no clear status for 30 seconds, Send gives up and says so. macOS asks for pairing itself if the
+reports that no media is loaded, or gives no clear status for 30 seconds, Send
+gives up and says so. macOS asks for pairing itself if the
 cutter requires it.
 
 macOS asks once whether StencilCraft may use Bluetooth (System Settings ›

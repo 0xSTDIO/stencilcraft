@@ -13,7 +13,7 @@ use btleplug::api::{
     ScanFilter, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
-use futures_util::{StreamExt, stream::BoxStream};
+use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
@@ -139,7 +139,7 @@ async fn powered_on(adapter: &Adapter) -> Result<(), MachineError> {
             // Also what the system reports while it has not allowed the app to use Bluetooth.
             CentralState::Unknown if Instant::now() >= deadline => {
                 return Err(MachineError::Transport(
-                    "Bluetooth is not available: turn it on and allow this app to use Bluetooth in the system privacy settings".into(),
+                    "Bluetooth is not available. If the system has just asked whether this app may use Bluetooth, allow it and try again; otherwise turn Bluetooth on and allow this app in the system privacy settings".into(),
                 ));
             }
             CentralState::Unknown => tokio::time::sleep(POLL).await,
@@ -200,31 +200,32 @@ pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError>
     })
 }
 
-/// Listen until the device with this identifier advertises.
+/// Listen until the device with this identifier advertises. The adapter remembers
+/// devices from earlier scans, and one of those may be off or gone by now.
 async fn find(adapter: &Adapter, id: &str) -> Result<Peripheral, MachineError> {
+    let mut events = adapter.events().await.map_err(|e| error("discovery", e))?;
     adapter
         .start_scan(ScanFilter::default())
         .await
         .map_err(|e| error("discovery", e))?;
-    let deadline = Instant::now() + FIND;
+    let until = tokio::time::Instant::now() + FIND;
     let found = loop {
-        match adapter.peripherals().await {
-            Ok(peripherals) => {
-                if let Some(peripheral) = peripherals
-                    .into_iter()
-                    .find(|p| p.id().to_string().eq_ignore_ascii_case(id))
-                {
-                    break Ok(peripheral);
-                }
+        match tokio::time::timeout_at(until, events.next()).await {
+            Ok(Some(
+                CentralEvent::DeviceDiscovered(heard) | CentralEvent::DeviceUpdated(heard),
+            )) if heard.to_string().eq_ignore_ascii_case(id) => {
+                break adapter
+                    .peripheral(&heard)
+                    .await
+                    .map_err(|e| error("discovery", e));
             }
-            Err(e) => break Err(error("discovery", e)),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => {
+                break Err(MachineError::Transport(format!(
+                    "Bluetooth LE cutter {id} was not found; check that it is on, in range and not connected to another app"
+                )));
+            }
         }
-        if Instant::now() >= deadline {
-            break Err(MachineError::Transport(format!(
-                "Bluetooth LE cutter {id} was not found; check that it is on, in range and not connected to another app"
-            )));
-        }
-        tokio::time::sleep(POLL).await;
     };
     let _ = adapter.stop_scan().await;
     found
@@ -343,6 +344,11 @@ impl Drop for BleTransport {
             let _ = self.central.runtime.block_on(async {
                 tokio::time::timeout(DISCONNECT, self.peripheral.disconnect()).await
             });
+        } else {
+            let peripheral = self.peripheral.clone();
+            self.central.runtime.spawn(async move {
+                let _ = tokio::time::timeout(DISCONNECT, peripheral.disconnect()).await;
+            });
         }
     }
 }
@@ -350,6 +356,10 @@ impl Drop for BleTransport {
 impl Transport for BleTransport {
     fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
         super::ensure_blocking_context()?;
+        // Commands are answered one at a time: anything still unread is the late answer
+        // to an earlier one, and would be taken for the answer to this one.
+        self.pending.clear();
+        while self.notifications.next().now_or_never().flatten().is_some() {}
         for chunk in data.chunks(PACKET) {
             self.central
                 .runtime
