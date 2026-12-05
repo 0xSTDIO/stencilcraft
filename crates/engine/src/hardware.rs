@@ -9,7 +9,8 @@ pub enum HardwareCommand {
     /// Enumerate USB descriptors without opening or moving a cutter.
     #[serde(rename = "hardware.devices")]
     Devices,
-    /// Discover paired Bluetooth LE cutters from the system Bluetooth service.
+    /// Discover Bluetooth LE cutters: the paired ones on Linux, the ones advertising nearby
+    /// on macOS (which takes a few seconds). Nothing is sent to a cutter.
     #[serde(rename = "hardware.bluetooth_devices")]
     BluetoothDevices,
     /// Ask the USB cutter at `location` whether it is ready, busy or without media, and for its
@@ -41,7 +42,8 @@ pub enum HardwareCommand {
         /// Mirror about the material width.
         #[serde(default)]
         mirror: bool,
-        /// Optional Linux Bluetooth Classic RFCOMM endpoint, paired outside the app.
+        /// Optional Bluetooth endpoint: an LE cutter from `hardware.bluetooth_devices`, or
+        /// (Linux only) a Classic RFCOMM device paired outside the app.
         #[serde(default)]
         bluetooth: Option<BluetoothTarget>,
         #[serde(default)]
@@ -71,7 +73,8 @@ pub enum HardwareCommand {
     },
 }
 
-/// A Bluetooth Classic endpoint. The RFCOMM channel comes from the device's service record.
+/// A Bluetooth endpoint. For LE, `address` is the `location` discovery returned. For Classic
+/// (Linux only), the RFCOMM channel comes from the device's service record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BluetoothTarget {
     pub address: String,
@@ -398,21 +401,21 @@ fn send_usb(
     devices()
 }
 
-#[cfg(all(feature = "bluetooth", target_os = "linux"))]
+#[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
 fn bluetooth_devices() -> Result<serde_json::Value, machine::MachineError> {
     let devices = machine::list_ble_devices()?;
     Ok(
         serde_json::json!({"bluetooth_devices": devices.into_iter().map(|(address, model, name)| serde_json::json!({"location":address,"model":model,"name":name})).collect::<Vec<_>>()}),
     )
 }
-#[cfg(not(all(feature = "bluetooth", target_os = "linux")))]
+#[cfg(not(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))))]
 fn bluetooth_devices() -> Result<serde_json::Value, machine::MachineError> {
     Err(machine::MachineError::Config(
-        "Bluetooth LE requires a Linux build with Bluetooth enabled".into(),
+        "Bluetooth LE requires a Linux or macOS build with Bluetooth enabled".into(),
     ))
 }
 
-#[cfg(all(feature = "bluetooth", target_os = "linux"))]
+#[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
 fn send_bluetooth(
     caps: &machine::Capabilities,
     target: &BluetoothTarget,
@@ -426,10 +429,7 @@ fn send_bluetooth(
     let mut transport: Box<dyn machine::Transport> = if target.ble {
         Box::new(machine::BleTransport::open(&target.address)?)
     } else {
-        Box::new(machine::BluetoothTransport::open(
-            &target.address,
-            target.channel,
-        )?)
+        classic_transport(target)?
     };
     transport.write(machine::ESC_INIT.as_bytes())?;
     let version = machine::query_version(transport.as_mut())?;
@@ -441,16 +441,97 @@ fn send_bluetooth(
     }
     let mut driver = machine::MachineDriver::new(caps.clone(), transport);
     let report = driver.send(job, &mut machine::NoHooks)?;
-    Ok(serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version}))
+    let mut result =
+        serde_json::json!({"sent":true,"bytes":report.bytes,"firmware":report.version});
+    // On macOS a BLE link lasts only while this process holds it, and the cutter stops
+    // the job when the link drops: keep it until the cutter has worked through the job.
+    if cfg!(target_os = "macos")
+        && target.ble
+        && let Some(fields) = result.as_object_mut()
+    {
+        let finished = wait_until_idle(&mut driver, JOB_POLL, JOB_LIMIT);
+        fields.insert("finished".into(), finished.into());
+    }
+    Ok(result)
 }
-#[cfg(not(all(feature = "bluetooth", target_os = "linux")))]
+
+/// How often a running Bluetooth job is asked for its status, and how long a job may run.
+#[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
+const JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+#[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
+const JOB_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// Consecutive answers that settle it: the job is over (not a pause between moves), or
+/// the cutter has gone quiet.
+#[cfg(any(
+    test,
+    all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
+))]
+const SETTLED_POLLS: u32 = 3;
+
+/// Poll the cutter until it stops reporting busy. False when it stopped answering or was
+/// still busy at the limit, so the caller cannot say the job finished.
+#[cfg(any(
+    test,
+    all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))
+))]
+fn wait_until_idle(
+    driver: &mut machine::MachineDriver,
+    poll: std::time::Duration,
+    limit: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    let (mut idle, mut silent) = (0, 0);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(poll);
+        match driver.status() {
+            Ok(machine::MachineStatus::Ready | machine::MachineStatus::MediaUnloaded) => {
+                idle += 1;
+                silent = 0;
+                if idle >= SETTLED_POLLS {
+                    return true;
+                }
+            }
+            Ok(machine::MachineStatus::Busy | machine::MachineStatus::Paused) => {
+                idle = 0;
+                silent = 0;
+            }
+            // No reply, or one that does not say: a single miss is not the end of the job.
+            Ok(machine::MachineStatus::Unknown(_) | machine::MachineStatus::Error(_)) => {
+                silent += 1;
+                if silent >= SETTLED_POLLS {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+#[cfg(all(feature = "bluetooth", target_os = "linux"))]
+fn classic_transport(
+    target: &BluetoothTarget,
+) -> Result<Box<dyn machine::Transport>, machine::MachineError> {
+    Ok(Box::new(machine::BluetoothTransport::open(
+        &target.address,
+        target.channel,
+    )?))
+}
+#[cfg(all(feature = "bluetooth", target_os = "macos"))]
+fn classic_transport(
+    _: &BluetoothTarget,
+) -> Result<Box<dyn machine::Transport>, machine::MachineError> {
+    Err(machine::MachineError::Config(
+        "Bluetooth Classic requires a Linux build; use Bluetooth LE".into(),
+    ))
+}
+#[cfg(not(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos"))))]
 fn send_bluetooth(
     _: &machine::Capabilities,
     _: &BluetoothTarget,
     _: &machine::CutJob,
 ) -> Result<serde_json::Value, machine::MachineError> {
     Err(machine::MachineError::Config(
-        "Bluetooth requires a Linux build with Bluetooth enabled".into(),
+        "Bluetooth requires a Linux or macOS build with Bluetooth enabled".into(),
     ))
 }
 
@@ -700,6 +781,28 @@ mod tests {
         }
         assert!(execute(&engine.doc, &command).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_bluetooth_job_is_finished_only_when_the_cutter_says_so() {
+        let wait = |replies: &[&[u8]]| {
+            let caps = machine::DeviceRegistry::builtin()
+                .by_id("cameo-5")
+                .cloned()
+                .expect("cameo-5 is in the catalog");
+            let transport = machine::MockTransport::with_replies(replies);
+            let mut driver = machine::MachineDriver::new(caps, Box::new(transport));
+            super::wait_until_idle(
+                &mut driver,
+                std::time::Duration::ZERO,
+                std::time::Duration::from_secs(5),
+            )
+        };
+        let (busy, ready): (&[u8], &[u8]) = (b"1\x03", b"0\x03");
+        // Ready between two moves is not the end; ready that lasts is.
+        assert!(wait(&[busy, ready, busy, ready, ready, ready]));
+        // A cutter that goes quiet while busy has not finished.
+        assert!(!wait(&[busy, busy]));
     }
 
     #[test]

@@ -6155,8 +6155,16 @@ impl StencilApp {
                         self.send.summary = Some(if value["sent"].as_bool() == Some(true) {
                             let mut lines = vec![
                                 format!("Sent {bytes} bytes to the cutter."),
-                                "Sending finished; physical cutting may still be in progress."
-                                    .into(),
+                                match value["finished"].as_bool() {
+                                    Some(true) => "The cutter reports that it has finished.",
+                                    Some(false) => {
+                                        "The cutter stopped answering before it reported that it had finished; check the cutter."
+                                    }
+                                    None => {
+                                        "Sending finished; physical cutting may still be in progress."
+                                    }
+                                }
+                                .into(),
                             ];
                             lines.extend(firmware.map(|f| format!("Machine firmware: {f}")));
                             lines
@@ -6200,14 +6208,18 @@ impl StencilApp {
                 response.scroll_to_me(Some(egui::Align::TOP));
             }
         }
-        #[cfg(all(feature = "bluetooth", target_os = "linux"))]
+        #[cfg(all(feature = "bluetooth", any(target_os = "linux", target_os = "macos")))]
         {
             let previous = self.send.connection_mode;
+            // Bluetooth Classic (RFCOMM) has a Linux transport only.
+            #[cfg(target_os = "linux")]
             let connections = [
                 Entry::new(0, "USB"),
                 Entry::new(1, "Bluetooth LE"),
                 Entry::new(2, "Bluetooth Classic"),
             ];
+            #[cfg(not(target_os = "linux"))]
+            let connections = [Entry::new(0, "USB"), Entry::new(1, "Bluetooth LE")];
             let _ = Select::new(
                 "Connection",
                 Bind::bound(&mut self.send.connection_mode),
@@ -6247,7 +6259,13 @@ impl StencilApp {
         } else {
             let (label, command) = if self.send.connection_mode == 1 {
                 (
-                    "Find paired Bluetooth cutters",
+                    // Linux lists the cutters paired in system settings; macOS listens
+                    // for the ones advertising nearby.
+                    if cfg!(target_os = "linux") {
+                        "Find paired Bluetooth cutters"
+                    } else {
+                        "Find Bluetooth cutters"
+                    },
                     stencilcraft_engine::HardwareCommand::BluetoothDevices,
                 )
             } else {

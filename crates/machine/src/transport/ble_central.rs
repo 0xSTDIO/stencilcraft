@@ -1,0 +1,343 @@
+//! Bluetooth LE transport for macOS (CoreBluetooth), through `btleplug`. Linux talks
+//! to BlueZ directly (`ble.rs`); the GATT layout both use is in `ble_gatt.rs`.
+//!
+//! macOS gives an application no list of paired devices, so cutters are found by
+//! listening for advertisements, and a device is named by the UUID the system
+//! gives it. `btleplug` has the same API on Windows (WinRT), which is not enabled
+//! because it has not been tried there.
+use super::ble_gatt::{INDICATE, MAX_REPLY, PACKET, SERVICE, WRITE};
+use super::{DEFAULT_TIMEOUT, Transport};
+use crate::{DeviceRegistry, MachineError};
+use btleplug::api::{
+    Central as _, CentralState, Characteristic, Manager as _, Peripheral as _, ScanFilter,
+    WriteType,
+};
+use btleplug::platform::{Adapter, Manager, Peripheral};
+use futures_util::{StreamExt, stream::BoxStream};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+/// How long the adapter may take to report that it is on and usable.
+const ADAPTER_WAIT: Duration = Duration::from_secs(3);
+/// How long discovery listens for advertisements.
+const SCAN: Duration = Duration::from_secs(5);
+/// How long opening waits for the chosen cutter to advertise.
+const FIND: Duration = Duration::from_secs(10);
+const CONNECT: Duration = Duration::from_secs(20);
+const DISCONNECT: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(200);
+
+fn error(context: &str, err: impl std::fmt::Display) -> MachineError {
+    MachineError::Transport(format!("Bluetooth LE {context}: {err}"))
+}
+
+/// The system Bluetooth stack delivers its events on tasks of this runtime, so it
+/// has a worker thread of its own that keeps them moving between our calls.
+fn runtime() -> Result<tokio::runtime::Runtime, MachineError> {
+    super::ensure_blocking_context()?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(|e| error("runtime", e))
+}
+
+/// The first adapter, once it is powered on.
+async fn adapter() -> Result<Adapter, MachineError> {
+    let manager = Manager::new().await.map_err(|e| error("manager", e))?;
+    let adapter = manager
+        .adapters()
+        .await
+        .map_err(|e| error("adapter", e))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| MachineError::Transport("No Bluetooth adapter found".into()))?;
+    let deadline = Instant::now() + ADAPTER_WAIT;
+    loop {
+        match adapter
+            .adapter_state()
+            .await
+            .map_err(|e| error("adapter state", e))?
+        {
+            CentralState::PoweredOn => return Ok(adapter),
+            CentralState::PoweredOff => {
+                return Err(MachineError::Transport("Bluetooth is turned off".into()));
+            }
+            // Also what the system reports while it has not allowed the app to use Bluetooth.
+            CentralState::Unknown if Instant::now() >= deadline => {
+                return Err(MachineError::Transport(
+                    "Bluetooth is not available: turn it on and allow this app to use Bluetooth in the system privacy settings".into(),
+                ));
+            }
+            CentralState::Unknown => tokio::time::sleep(POLL).await,
+        }
+    }
+}
+
+/// The catalog id of the Bluetooth-capable cutter an advertised name belongs to.
+fn cutter_model(name: &str) -> Option<String> {
+    let caps = DeviceRegistry::builtin().by_firmware(name)?;
+    (caps.bluetooth == Some(true)).then(|| caps.id.clone())
+}
+
+async fn advertised_name(peripheral: &Peripheral) -> Option<String> {
+    let properties = peripheral.properties().await.ok().flatten()?;
+    properties.local_name.or(properties.advertisement_name)
+}
+
+/// Nearby devices whose advertised names match a known Bluetooth-capable cutter.
+/// Returns (identifier, model id, display name). Listens for a few seconds; no
+/// connection is made and no cutter commands are sent. The cutter service itself
+/// is checked when the device is opened.
+pub fn list_ble_devices() -> Result<Vec<(String, String, String)>, MachineError> {
+    let rt = runtime()?;
+    rt.block_on(async {
+        let adapter = adapter().await?;
+        adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(|e| error("discovery", e))?;
+        tokio::time::sleep(SCAN).await;
+        let peripherals = adapter.peripherals().await;
+        let _ = adapter.stop_scan().await;
+        let mut found = Vec::new();
+        for peripheral in peripherals.map_err(|e| error("discovery", e))? {
+            let Some(name) = advertised_name(&peripheral).await else {
+                continue;
+            };
+            if let Some(model) = cutter_model(&name) {
+                found.push((peripheral.id().to_string(), model, name));
+            }
+        }
+        Ok(found)
+    })
+}
+
+/// Listen until the device with this identifier advertises.
+async fn find(adapter: &Adapter, id: &str) -> Result<Peripheral, MachineError> {
+    adapter
+        .start_scan(ScanFilter::default())
+        .await
+        .map_err(|e| error("discovery", e))?;
+    let deadline = Instant::now() + FIND;
+    let found = loop {
+        match adapter.peripherals().await {
+            Ok(peripherals) => {
+                if let Some(peripheral) = peripherals
+                    .into_iter()
+                    .find(|p| p.id().to_string().eq_ignore_ascii_case(id))
+                {
+                    break Ok(peripheral);
+                }
+            }
+            Err(e) => break Err(error("discovery", e)),
+        }
+        if Instant::now() >= deadline {
+            break Err(MachineError::Transport(format!(
+                "Bluetooth LE cutter {id} was not found; check that it is on, in range and not connected to another app"
+            )));
+        }
+        tokio::time::sleep(POLL).await;
+    };
+    let _ = adapter.stop_scan().await;
+    found
+}
+
+/// Connect, locate the cutter service and subscribe to its replies.
+async fn connect(
+    peripheral: &Peripheral,
+) -> Result<(Characteristic, BoxStream<'static, Vec<u8>>), MachineError> {
+    if !peripheral
+        .is_connected()
+        .await
+        .map_err(|e| error("connection", e))?
+    {
+        peripheral
+            .connect()
+            .await
+            .map_err(|e| error("connect", e))?;
+    }
+    peripheral
+        .discover_services()
+        .await
+        .map_err(|e| error("services", e))?;
+    let mut writer = None;
+    let mut reader = None;
+    for ch in peripheral.characteristics() {
+        if ch.service_uuid.to_string() != SERVICE {
+            continue;
+        }
+        let id = ch.uuid.to_string();
+        if id == WRITE {
+            writer = Some(ch);
+        } else if id == INDICATE {
+            reader = Some(ch);
+        }
+    }
+    let writer = writer.ok_or_else(|| {
+        MachineError::Transport("Bluetooth LE cutter write characteristic not found".into())
+    })?;
+    let reader = reader.ok_or_else(|| {
+        MachineError::Transport("Bluetooth LE cutter response characteristic not found".into())
+    })?;
+    // Take the stream before subscribing, so no reply is missed.
+    let stream = peripheral
+        .notifications()
+        .await
+        .map_err(|e| error("subscribe", e))?;
+    peripheral
+        .subscribe(&reader)
+        .await
+        .map_err(|e| error("subscribe", e))?;
+    let reply = reader.uuid;
+    let notifications = stream
+        .filter_map(move |n| std::future::ready((n.uuid == reply).then_some(n.value)))
+        .boxed();
+    Ok((writer, notifications))
+}
+
+/// A BLE command stream, constructed only after locating the verified GATT service.
+pub struct BleTransport {
+    runtime: Option<tokio::runtime::Runtime>,
+    peripheral: Peripheral,
+    writer: Characteristic,
+    notifications: BoxStream<'static, Vec<u8>>,
+    pending: VecDeque<u8>,
+    name: String,
+}
+
+impl BleTransport {
+    /// Open a cutter by the identifier discovery returned and subscribe before writing.
+    pub fn open(address: &str) -> Result<Self, MachineError> {
+        let id = address.trim();
+        let runtime = runtime()?;
+        let (peripheral, writer, notifications) = runtime.block_on(async {
+            let adapter = adapter().await?;
+            let peripheral = find(&adapter, id).await?;
+            match tokio::time::timeout(CONNECT, connect(&peripheral)).await {
+                Ok(Ok((writer, notifications))) => Ok((peripheral, writer, notifications)),
+                Ok(Err(e)) => {
+                    let _ = tokio::time::timeout(DISCONNECT, peripheral.disconnect()).await;
+                    Err(e)
+                }
+                Err(_) => {
+                    let _ = tokio::time::timeout(DISCONNECT, peripheral.disconnect()).await;
+                    Err(MachineError::Transport(
+                        "Bluetooth LE connection timed out".into(),
+                    ))
+                }
+            }
+        })?;
+        Ok(Self {
+            runtime: Some(runtime),
+            peripheral,
+            writer,
+            notifications,
+            pending: VecDeque::new(),
+            name: format!("Bluetooth LE {id}"),
+        })
+    }
+
+    fn runtime(&self) -> Result<&tokio::runtime::Runtime, MachineError> {
+        self.runtime
+            .as_ref()
+            .ok_or_else(|| MachineError::Transport("Bluetooth runtime is closed".into()))
+    }
+}
+
+impl Drop for BleTransport {
+    fn drop(&mut self) {
+        let Some(runtime) = self.runtime.take() else {
+            return;
+        };
+        // The connection belongs to this process: release the cutter for the next
+        // job or another app. Blocking here from inside a runtime would panic.
+        if tokio::runtime::Handle::try_current().is_err() {
+            let _ = runtime.block_on(async {
+                tokio::time::timeout(DISCONNECT, self.peripheral.disconnect()).await
+            });
+        }
+        runtime.shutdown_background();
+    }
+}
+
+impl Transport for BleTransport {
+    fn write(&mut self, data: &[u8]) -> Result<usize, MachineError> {
+        super::ensure_blocking_context()?;
+        let runtime = self.runtime()?;
+        for chunk in data.chunks(PACKET) {
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        DEFAULT_TIMEOUT,
+                        self.peripheral
+                            .write(&self.writer, chunk, WriteType::WithResponse),
+                    )
+                    .await
+                })
+                .map_err(|_| {
+                    MachineError::Transport(
+                        "Bluetooth LE write timed out; data may have been partially sent. Check the cutter before retrying.".into(),
+                    )
+                })?
+                .map_err(|e| error("write; data may have been partially sent", e))?;
+        }
+        Ok(data.len())
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
+        self.read_timeout(buf, DEFAULT_TIMEOUT)
+    }
+    fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, MachineError> {
+        super::ensure_blocking_context()?;
+        if self.pending.is_empty() && !buf.is_empty() {
+            let next = self
+                .runtime
+                .as_ref()
+                .ok_or_else(|| MachineError::Transport("Bluetooth runtime is closed".into()))?
+                .block_on(async { tokio::time::timeout(timeout, self.notifications.next()).await });
+            match next {
+                Ok(Some(bytes)) if bytes.len() <= MAX_REPLY => self.pending.extend(bytes),
+                Ok(Some(_)) => {
+                    return Err(MachineError::Transport(
+                        "Bluetooth LE reply too large".into(),
+                    ));
+                }
+                Ok(None) => {
+                    return Err(MachineError::Transport(
+                        "Bluetooth LE notification stream closed".into(),
+                    ));
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.pending.len());
+        for byte in buf.iter_mut().take(n) {
+            if let Some(value) = self.pending.pop_front() {
+                *byte = value;
+            }
+        }
+        Ok(n)
+    }
+    fn describe(&self) -> String {
+        self.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cutter_model;
+
+    #[test]
+    fn only_bluetooth_capable_cutters_are_offered() {
+        // An advertised name carries more than the model, and the longest match wins.
+        assert_eq!(
+            cutter_model("CAMEO 5 PLUS-1A2B").as_deref(),
+            Some("cameo-5-plus")
+        );
+        // The first Portrait has no radio; an unrelated device is not a cutter.
+        assert_eq!(cutter_model("Portrait"), None);
+        assert_eq!(cutter_model("Kitchen speaker"), None);
+    }
+}
